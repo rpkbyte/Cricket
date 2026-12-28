@@ -7,14 +7,19 @@ import {
   GOOGLE_WEB_CLIENT_ID,
 } from '@env';
 
+const isLocalWeb =
+  Platform.OS === 'web' &&
+  typeof window !== 'undefined' &&
+  (window.location?.hostname === 'localhost' || window.location?.hostname === '127.0.0.1');
+
 const DEFAULT_HOST = Platform.OS === 'web' ? 'http://localhost:5000' : 'http://10.235.109.72:5000';
 
 export const ENV = {
-  // Base API URL
-  API_BASE_URL: API_BASE_URL || `${DEFAULT_HOST}/api/v1`,
+  // Base API URL (on local web browser, route directly to localhost:5000 to match CORS & local server)
+  API_BASE_URL: isLocalWeb ? 'http://localhost:5000/api/v1' : (API_BASE_URL || `${DEFAULT_HOST}/api/v1`),
 
   // WebSocket URL for live match updates
-  SOCKET_URL: SOCKET_URL || DEFAULT_HOST,
+  SOCKET_URL: isLocalWeb ? 'http://localhost:5000' : (SOCKET_URL || DEFAULT_HOST),
 
   // App version
   APP_VERSION: '1.0.0',

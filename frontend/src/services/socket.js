@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { io } from 'socket.io-client';
 import { ENV } from '~/constants';
 
@@ -15,7 +16,7 @@ const SCORE_UPDATE_EVENTS = [
 export const connectSocket = () => {
   if (!socket) {
     socket = io(ENV.SOCKET_URL, {
-      transports: ['websocket'],
+      transports: Platform.OS === 'web' ? ['websocket', 'polling'] : ['websocket'],
       autoConnect: true,
     });
 

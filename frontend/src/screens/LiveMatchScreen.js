@@ -558,6 +558,7 @@ function LiveMatchScreen() {
             snapToAlignment="start"
             decelerationRate="fast"
             showsVerticalScrollIndicator={false}
+            contentContainerStyle={reelsMatches.length === 0 ? { flexGrow: 1 } : undefined}
             refreshControl={
               <RefreshControl
                 refreshing={reelsRefreshing}

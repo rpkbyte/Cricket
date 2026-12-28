@@ -53,9 +53,15 @@ const ScoringView = ({
   const battingTeamName = currentMatch?.teams?.[battingIdx]?.name || score?.teamA?.name || 'Batting Team';
   const battingRuns = currentMatch?.score?.runs ?? 0;
   const battingWickets = currentMatch?.score?.wickets ?? 0;
-  const totalLegalBalls =
-    currentMatch?.computed?.legalBalls ??
-    ((currentMatch?.score?.overs || 0) * 6 + (currentMatch?.score?.balls || 0));
+  const hasBallEvents = Array.isArray(currentMatch?.balls) && currentMatch.balls.length > 0;
+  const fallbackLegalBalls =
+    (currentMatch?.score?.overs || 0) * 6 + (currentMatch?.score?.balls || 0);
+  const totalLegalBalls = hasBallEvents
+    ? (currentMatch?.computed?.legalBalls ?? fallbackLegalBalls)
+    : fallbackLegalBalls;
+  const effectiveCrr = hasBallEvents
+    ? crr
+    : (totalLegalBalls > 0 ? parseFloat((battingRuns / (totalLegalBalls / 6)).toFixed(2)) : 0);
 
   if (isWaiting) {
     return (
@@ -167,14 +173,14 @@ const ScoringView = ({
 
         <View style={[styles.rateStrip, { borderTopColor: colors.hairline }]}>
           <Text style={[styles.rateItem, { color: colors.textSecondary }]}>
-            CRR <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>{crr.toFixed(2)}</Text>
+            CRR <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>{effectiveCrr.toFixed(2)}</Text>
           </Text>
           {rrr !== null && (
             <Text style={[styles.rateItem, { color: colors.textSecondary }]}>
               RRR{' '}
               <Text
                 style={{
-                  color: rrr > crr ? colors.danger : colors.success,
+                  color: rrr > effectiveCrr ? colors.danger : colors.success,
                   fontWeight: '700',
                 }}
               >

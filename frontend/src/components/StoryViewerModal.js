@@ -4,7 +4,6 @@ import {
   Text,
   Modal,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   StyleSheet,
   Animated,
   Dimensions,
@@ -154,12 +153,8 @@ function StoryViewerModal({
         {/* Tap Zones + Story Card Body */}
         <View style={styles.body}>
           <View style={styles.tapZonesContainer}>
-            <TouchableWithoutFeedback onPress={goPrev}>
-              <View style={styles.leftTapZone} />
-            </TouchableWithoutFeedback>
-            <TouchableWithoutFeedback onPress={goNext}>
-              <View style={styles.rightTapZone} />
-            </TouchableWithoutFeedback>
+            <TouchableOpacity style={styles.leftTapZone} activeOpacity={1} onPress={goPrev} />
+            <TouchableOpacity style={styles.rightTapZone} activeOpacity={1} onPress={goNext} />
           </View>
 
           <View pointerEvents="none" style={styles.storyContent}>

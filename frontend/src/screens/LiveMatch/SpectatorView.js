@@ -75,11 +75,16 @@ const SpectatorView = ({
 
   const currentRuns = currentMatch?.score?.runs || 0;
   const currentWickets = currentMatch?.score?.wickets || 0;
-  const totalLegalBalls =
-    currentMatch?.computed?.legalBalls ??
-    ((currentMatch?.score?.overs || 0) * 6 + (currentMatch?.score?.balls || 0));
+  const hasBallEvents = Array.isArray(currentMatch?.balls) && currentMatch.balls.length > 0;
+  const fallbackLegalBalls =
+    (currentMatch?.score?.overs || 0) * 6 + (currentMatch?.score?.balls || 0);
+  const totalLegalBalls = hasBallEvents
+    ? (currentMatch?.computed?.legalBalls ?? fallbackLegalBalls)
+    : fallbackLegalBalls;
 
-  const crr = currentMatch?.computed?.crr ?? 0;
+  const fallbackCrr =
+    totalLegalBalls > 0 ? parseFloat((currentRuns / (totalLegalBalls / 6)).toFixed(2)) : 0;
+  const crr = hasBallEvents ? (currentMatch?.computed?.crr ?? fallbackCrr) : fallbackCrr;
   const rrr = currentMatch?.computed?.rrr ?? null;
 
   const parseBallRuns = (ball) => {

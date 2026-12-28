@@ -16,6 +16,7 @@ import { useTheme } from '~/hooks/useTheme';
 import Header from '~/components/Header';
 import Avatar from '~/components/Avatar';
 import { SCREENS } from '~/constants';
+import { selectIsLoggedIn } from '~/store/authSlice';
 import { formatRelativeTime } from '~/utils/helpers';
 import {
   fetchNotificationsThunk,
@@ -30,25 +31,30 @@ import {
 function NotificationScreen({ navigation }) {
   const { colors, isDark } = useTheme();
   const dispatch = useDispatch();
+  const isLoggedIn = useSelector(selectIsLoggedIn);
   const { notifications, isLoading } = useSelector((state) => state.notifications);
   const [refreshing, setRefreshing] = useState(false);
 
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   useEffect(() => {
-    dispatch(fetchNotificationsThunk());
-  }, [dispatch]);
+    if (isLoggedIn) {
+      dispatch(fetchNotificationsThunk());
+    }
+  }, [dispatch, isLoggedIn]);
 
   useEffect(() => {
+    if (!isLoggedIn) return;
     const unreadIds = notifications.filter((n) => !n.read).map((n) => n._id);
     if (unreadIds.length > 0) {
       unreadIds.forEach((id) => {
         dispatch(markNotificationReadThunk(id));
       });
     }
-  }, [notifications.length, dispatch]);
+  }, [notifications.length, dispatch, isLoggedIn]);
 
   const onRefresh = async () => {
+    if (!isLoggedIn) return;
     setRefreshing(true);
     await dispatch(fetchNotificationsThunk());
     setRefreshing(false);

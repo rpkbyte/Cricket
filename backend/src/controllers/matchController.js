@@ -1,10 +1,40 @@
+const mongoose = require('mongoose');
 const { sendResponse } = require('../utils/response');
 const catchAsync = require('../utils/catchAsync');
 const Match = require('../models/Match');
+const User = require('../models/User');
 const PlayerProfile = require('../models/PlayerProfile');
 const Performance = require('../models/Performance');
+const MatchLike = require('../models/MatchLike');
+const MatchBookmark = require('../models/MatchBookmark');
+const MatchComment = require('../models/MatchComment');
 const matchService = require('../services/matchService');
+const socialService = require('../services/socialService');
 const notificationService = require('../modules/notification/notification.service');
+
+/**
+ * Extract canonical string identifier for a team roster player entry.
+ */
+const getTeamPlayerId = (player) => {
+  if (!player) return null;
+  return (player.playerId?._id || player.playerId)?.toString() || player.nameSnapshot || null;
+};
+
+/**
+ * Resolve an incoming ID (which may be a User._id or PlayerProfile._id) to a User._id.
+ * Returns null if the ID is invalid or neither record exists.
+ */
+const resolveUserId = async (id) => {
+  if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+    return null;
+  }
+  const user = await User.findById(id).select('_id');
+  if (user) return user._id;
+  const profile = await PlayerProfile.findById(id).select('userId');
+  if (!profile?.userId) return null;
+  const profileUser = await User.findById(profile.userId).select('_id');
+  return profileUser ? profileUser._id : null;
+};
 
 // ... (removed notifyUser helper as it's now integrated in notificationService)
 
@@ -30,53 +60,79 @@ const checkHealth = catchAsync(async (req, res) => {
 const createMatch = catchAsync(async (req, res) => {
   const { matchId, teams, isPublic, toss, format, overs, maxPlayers, players } = req.body;
 
-  if (!teams || teams.length < 2) {
+  if (typeof matchId !== 'string' || !matchId.trim()) {
+    return res.status(400).json(sendResponse(false, 'Valid matchId is required'));
+  }
+
+  if (!Array.isArray(teams) || teams.length < 2) {
     return res.status(400).json(sendResponse(false, 'Match must have two teams'));
   }
 
   for (const team of teams) {
-    if (!team.players || team.players.length < 2) {
-      return res.status(400).json(sendResponse(false, `Team ${team.name} must have at least 2 players`));
+    if (!team || typeof team.name !== 'string' || !team.name.trim()) {
+      return res.status(400).json(sendResponse(false, 'Each team must have a valid name'));
+    }
+    if (!Array.isArray(team.players) || team.players.length < 1) {
+      return res.status(400).json(sendResponse(false, `Team ${team.name} must have at least 1 player`));
+    }
+  }
+
+  const resolvedPlayers = [];
+  const seenInviteUserIds = new Set();
+  if (Array.isArray(players)) {
+    for (const p of players) {
+      if (!p || !p.playerId || !mongoose.Types.ObjectId.isValid(p.playerId)) {
+        continue;
+      }
+      const resolvedId = await resolveUserId(p.playerId);
+      const targetUserId = resolvedId || p.playerId;
+      const targetIdStr = targetUserId.toString();
+      if (!seenInviteUserIds.has(targetIdStr)) {
+        seenInviteUserIds.add(targetIdStr);
+        resolvedPlayers.push({
+          playerId: targetUserId,
+          name: p.name,
+          status: p.status || 'pending',
+        });
+      }
     }
   }
 
   const newMatch = await Match.create({
-    matchId,
+    matchId: matchId.trim(),
     teams,
     isPublic,
     toss,
     format: format || 'custom',
     overs: overs || 20,
     maxPlayers: maxPlayers || 11,
-    players: players || [],
+    players: resolvedPlayers,
     createdByUserId: req.user._id,
     activeScorer: req.user._id,
     scorers: [req.user._id],
     status: 'waiting',
   });
 
+  const enrichedMatch = matchService.enrichMatchWithNames(newMatch);
+
   const io = req.app.get('io');
   if (io) {
-    io.to(newMatch.matchId).emit('match-created', newMatch);
+    io.to(newMatch.matchId).emit('match-created', enrichedMatch);
   }
 
   // Send invitations to players
-  if (players && players.length > 0) {
-    for (const p of players) {
-      if (p.playerId) {
-        await notificationService.sendNotification({
-          userId: p.playerId,
-          type: 'player_invite',
-          title: 'Match Invitation',
-          message: `You have been invited to join the match: ${newMatch.matchId}`,
-          matchId: newMatch._id,
-          meta: { matchId: newMatch.matchId, creatorId: req.user._id }
-        });
-      }
-    }
+  for (const p of resolvedPlayers) {
+    await notificationService.sendNotification({
+      userId: p.playerId,
+      type: 'player_invite',
+      title: 'Match Invitation',
+      message: `You have been invited to join the match: ${newMatch.matchId}`,
+      matchId: newMatch._id,
+      meta: { matchId: newMatch.matchId, creatorId: req.user._id }
+    });
   }
 
-  res.status(201).json(sendResponse(true, 'Match created successfully', newMatch));
+  res.status(201).json(sendResponse(true, 'Match created successfully', enrichedMatch));
 });
 
 /**
@@ -114,7 +170,9 @@ const getMyMatches = catchAsync(async (req, res) => {
     return matchObj;
   });
 
-  res.status(200).json(sendResponse(true, 'Match history fetched successfully', matchesWithRoles));
+  const enrichedMyMatches = await socialService.enrichMatchesWithSocial(matchesWithRoles, req.user._id);
+
+  res.status(200).json(sendResponse(true, 'Match history fetched successfully', enrichedMyMatches));
 });
 
 /**
@@ -133,14 +191,45 @@ const getMatchById = catchAsync(async (req, res) => {
     return res.status(404).json(sendResponse(false, 'Match not found'));
   }
 
-  // Include roles if user is authenticated
-  let matchObj = matchService.enrichMatchWithNames(match);
+  let playerProfile = null;
   if (req.user) {
-    const playerProfile = await PlayerProfile.findOne({ userId: req.user._id });
-    matchObj.roles = matchService.computeUserRoles(match, req.user._id, playerProfile?._id);
+    playerProfile = await PlayerProfile.findOne({ userId: req.user._id });
   }
 
-  res.status(200).json(sendResponse(true, 'Match fetched successfully', matchObj));
+  if (!match.isPublic) {
+    if (!req.user) {
+      return res.status(401).json(sendResponse(false, 'Authentication required to view a private match'));
+    }
+
+    const userIdStr = req.user._id.toString();
+    const profileIdStr = playerProfile?._id?.toString();
+
+    const isCreator = match.createdByUserId && (match.createdByUserId._id || match.createdByUserId).toString() === userIdStr;
+    const isScorer = Array.isArray(match.scorers) && match.scorers.some(s => s && (s._id || s).toString() === userIdStr);
+    const isInvitedPlayer = Array.isArray(match.players) && match.players.some(p => {
+      const pid = p.playerId && (p.playerId._id || p.playerId).toString();
+      return pid === userIdStr || (profileIdStr && pid === profileIdStr);
+    });
+    const isTeamPlayer = Array.isArray(match.teams) && match.teams.some(team =>
+      Array.isArray(team.players) && team.players.some(p => {
+        const pid = p.playerId && (p.playerId._id || p.playerId).toString();
+        return (profileIdStr && pid === profileIdStr) || pid === userIdStr;
+      })
+    );
+
+    if (!isCreator && !isScorer && !isInvitedPlayer && !isTeamPlayer) {
+      return res.status(403).json(sendResponse(false, 'Not authorized to view this private match'));
+    }
+  }
+
+  // Include roles if user is authenticated
+  const matchObj = matchService.enrichMatchWithNames(match);
+  if (req.user) {
+    matchObj.roles = matchService.computeUserRoles(match, req.user._id, playerProfile?._id);
+  }
+  const [socialEnriched] = await socialService.enrichMatchesWithSocial([matchObj], req.user?._id || null);
+
+  res.status(200).json(sendResponse(true, 'Match fetched successfully', socialEnriched || matchObj));
 });
 
 /**
@@ -155,41 +244,30 @@ const startMatch = catchAsync(async (req, res) => {
     return res.status(404).json(sendResponse(false, 'Match not found'));
   }
 
-  if (match.status === 'live') {
-    return res.status(400).json(sendResponse(false, 'Match is already live'));
+  if (match.status !== 'waiting') {
+    return res.status(400).json(sendResponse(false, 'Match has already started or completed'));
   }
 
   if (!match.teams || match.teams.length < 2) {
     return res.status(400).json(sendResponse(false, 'Both teams must exist to start the match'));
   }
 
-  let battingTeam = match.teams[0];
-  let bowlingTeam = match.teams[1];
+  const { battingTeam, bowlingTeam } = matchService.getInningsTeams(match);
 
-  if (match.toss && match.toss.winner && match.toss.decision) {
-    const isWinnerBatting = match.toss.decision === 'bat';
-    if (match.teams[0].name === match.toss.winner) {
-      battingTeam = isWinnerBatting ? match.teams[0] : match.teams[1];
-      bowlingTeam = isWinnerBatting ? match.teams[1] : match.teams[0];
-    } else if (match.teams[1].name === match.toss.winner) {
-      battingTeam = isWinnerBatting ? match.teams[1] : match.teams[0];
-      bowlingTeam = isWinnerBatting ? match.teams[0] : match.teams[1];
-    }
+  if (!battingTeam?.players || battingTeam.players.length < 1) {
+    return res.status(400).json(sendResponse(false, 'Batting team must have at least 1 player'));
   }
 
-  if (!battingTeam.players || battingTeam.players.length < 2) {
-    return res.status(400).json(sendResponse(false, 'Batting team must have at least 2 players'));
-  }
-
-  if (!bowlingTeam.players || bowlingTeam.players.length < 2) {
-    return res.status(400).json(sendResponse(false, 'Bowling team must have at least 2 players'));
+  if (!bowlingTeam?.players || bowlingTeam.players.length < 1) {
+    return res.status(400).json(sendResponse(false, 'Bowling team must have at least 1 player'));
   }
 
   match.status = 'live';
   match.current = {
-    strikerId: battingTeam.players[0]?.playerId || battingTeam.players[0]?.nameSnapshot,
-    nonStrikerId: battingTeam.players[1]?.playerId || battingTeam.players[1]?.nameSnapshot || null,
-    bowlerId: bowlingTeam.players[0]?.playerId || bowlingTeam.players[0]?.nameSnapshot,
+    strikerId: getTeamPlayerId(battingTeam.players[0]),
+    nonStrikerId: getTeamPlayerId(battingTeam.players[1]),
+    bowlerId: getTeamPlayerId(bowlingTeam.players[0]),
+    freeHit: false,
   };
 
   await match.save();
@@ -247,7 +325,7 @@ const addBall = catchAsync(async (req, res) => {
  */
 const getPublicMatches = catchAsync(async (req, res) => {
   const page = parseInt(req.query.page, 10) || 1;
-  const limit = parseInt(req.query.limit, 10) || 10;
+  const limit = parseInt(req.query.limit, 10) || 24;
   const skip = (page - 1) * limit;
 
   const matches = await Match.find({ isPublic: true })
@@ -256,10 +334,11 @@ const getPublicMatches = catchAsync(async (req, res) => {
     .skip(skip)
     .limit(limit);
 
+  const enrichedMatches = await socialService.enrichMatchesWithSocial(matches, req.user?._id || null);
   const total = await Match.countDocuments({ isPublic: true });
 
   res.status(200).json(sendResponse(true, 'Public matches fetched successfully', {
-    matches,
+    matches: enrichedMatches,
     pagination: {
       page,
       limit,
@@ -278,21 +357,35 @@ const invitePlayer = catchAsync(async (req, res) => {
   const { id } = req.params;
   const { userId, name } = req.body;
 
+  if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+    return res.status(400).json(sendResponse(false, 'Valid userId is required'));
+  }
+
   const match = await Match.findOne({ matchId: id });
   if (!match) return res.status(404).json(sendResponse(false, 'Match not found'));
 
-  if (!match.createdByUserId.equals(req.user._id) && !match.scorers.includes(req.user._id)) {
+  const userIdStr = req.user._id.toString();
+  const isCreator = match.createdByUserId.equals(req.user._id);
+  const isScorer = match.scorers.some((sId) => sId.toString() === userIdStr);
+  if (!isCreator && !isScorer) {
     return res.status(403).json(sendResponse(false, 'Not authorized to invite players'));
   }
 
-  const alreadyInvited = match.players.find((p) => p.playerId?.toString() === userId);
+  const resolvedUserId = await resolveUserId(userId);
+  if (!resolvedUserId) {
+    return res.status(404).json(sendResponse(false, 'Target user not found'));
+  }
+
+  const alreadyInvited = match.players.find(
+    (p) => p.playerId?.toString() === resolvedUserId.toString()
+  );
   if (alreadyInvited) return res.status(400).json(sendResponse(false, 'Player already invited'));
 
-  match.players.push({ playerId: userId, name, status: 'pending' });
+  match.players.push({ playerId: resolvedUserId, name, status: 'pending' });
   await match.save();
 
   await notificationService.sendNotification({
-    userId,
+    userId: resolvedUserId,
     type: 'player_invite',
     title: 'Match Invitation',
     message: `You have been invited to join the match: ${match.matchId}`,
@@ -319,7 +412,14 @@ const playerResponse = catchAsync(async (req, res) => {
   const match = await Match.findOne({ matchId: id });
   if (!match) return res.status(404).json(sendResponse(false, 'Match not found'));
 
-  const playerIndex = match.players.findIndex((p) => p.playerId?.toString() === req.user._id.toString());
+  const playerProfile = await PlayerProfile.findOne({ userId: req.user._id }).select('_id');
+  const userIdStr = req.user._id.toString();
+  const profileIdStr = playerProfile?._id?.toString();
+
+  const playerIndex = match.players.findIndex((p) => {
+    const pid = p.playerId?.toString();
+    return pid === userIdStr || (profileIdStr && pid === profileIdStr);
+  });
   if (playerIndex === -1) return res.status(403).json(sendResponse(false, 'You are not invited to this match'));
 
   match.players[playerIndex].status = status;
@@ -347,11 +447,22 @@ const requestScorer = catchAsync(async (req, res) => {
   const match = await Match.findOne({ matchId: id });
   if (!match) return res.status(404).json(sendResponse(false, 'Match not found'));
 
-  if (match.scorers.includes(req.user._id)) {
+  if (match.status === 'completed') {
+    return res.status(400).json(sendResponse(false, 'Cannot request scorer access for a completed match'));
+  }
+
+  const userIdStr = req.user._id.toString();
+  if (match.createdByUserId.toString() === userIdStr) {
+    return res.status(400).json(sendResponse(false, 'Match creator is already a scorer'));
+  }
+
+  if (match.scorers.some((sId) => sId.toString() === userIdStr)) {
     return res.status(400).json(sendResponse(false, 'You are already a scorer'));
   }
 
-  const existingRequest = match.scorerRequests.find((r) => r.userId.toString() === req.user._id.toString());
+  const existingRequest = match.scorerRequests.find(
+    (r) => r.userId?.toString() === userIdStr && r.status === 'pending'
+  );
   if (existingRequest) {
     return res.status(400).json(sendResponse(false, 'Request already sent'));
   }
@@ -359,9 +470,10 @@ const requestScorer = catchAsync(async (req, res) => {
   match.scorerRequests.push({ userId: req.user._id, status: 'pending' });
   await match.save();
 
+  const enrichedMatch = matchService.enrichMatchWithNames(match);
   const io = req.app.get('io');
   if (io) {
-    io.to(match.matchId).emit('score-updated', match);
+    io.to(match.matchId).emit('score-updated', enrichedMatch);
   }
 
   await notificationService.sendNotification({
@@ -373,7 +485,7 @@ const requestScorer = catchAsync(async (req, res) => {
     meta: { matchId: match.matchId, requesterId: req.user._id }
   });
 
-  res.status(200).json(sendResponse(true, 'Scorer request sent', match));
+  res.status(200).json(sendResponse(true, 'Scorer request sent', enrichedMatch));
 });
 
 /**
@@ -385,6 +497,14 @@ const scorerResponse = catchAsync(async (req, res) => {
   const { id } = req.params;
   const { userId, status } = req.body;
 
+  if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+    return res.status(400).json(sendResponse(false, 'Valid userId is required'));
+  }
+
+  if (!['accepted', 'rejected'].includes(status)) {
+    return res.status(400).json(sendResponse(false, 'Invalid status'));
+  }
+
   const match = await Match.findOne({ matchId: id });
   if (!match) return res.status(404).json(sendResponse(false, 'Match not found'));
 
@@ -392,20 +512,22 @@ const scorerResponse = catchAsync(async (req, res) => {
     return res.status(403).json(sendResponse(false, 'Not authorized to approve scorers'));
   }
 
-  const requestIndex = match.scorerRequests.findIndex((r) => r.userId.toString() === userId);
+  const targetUserIdStr = userId.toString();
+  const requestIndex = match.scorerRequests.findIndex((r) => r.userId?.toString() === targetUserIdStr);
   if (requestIndex === -1) return res.status(404).json(sendResponse(false, 'Request not found'));
 
   match.scorerRequests[requestIndex].status = status;
   if (status === 'accepted') {
-    if (!match.scorers.includes(userId)) {
+    if (!match.scorers.some((sId) => sId.toString() === targetUserIdStr)) {
       match.scorers.push(userId);
     }
   }
   await match.save();
 
+  const enrichedMatch = matchService.enrichMatchWithNames(match);
   const io = req.app.get('io');
   if (io) {
-    io.to(match.matchId).emit('score-updated', match);
+    io.to(match.matchId).emit('score-updated', enrichedMatch);
   }
 
   await notificationService.sendNotification({
@@ -417,7 +539,7 @@ const scorerResponse = catchAsync(async (req, res) => {
     meta: { matchId: match.matchId, status, creatorId: req.user._id }
   });
 
-  res.status(200).json(sendResponse(true, `Scorer request ${status}`, match));
+  res.status(200).json(sendResponse(true, `Scorer request ${status}`, enrichedMatch));
 });
 
 /**
@@ -432,41 +554,86 @@ const replacePlayer = catchAsync(async (req, res) => {
   const match = await Match.findOne({ matchId: id });
   if (!match) return res.status(404).json(sendResponse(false, 'Match not found'));
 
-  if (!match.createdByUserId.equals(req.user._id) && !match.scorers.includes(req.user._id)) {
+  if (match.status === 'completed') {
+    return res.status(400).json(sendResponse(false, 'Cannot replace players in a completed match'));
+  }
+
+  const userIdStr = req.user._id.toString();
+  const isCreator = match.createdByUserId.equals(req.user._id);
+  const isScorer = match.scorers.some((sId) => sId.toString() === userIdStr);
+  if (!isCreator && !isScorer) {
     return res.status(403).json(sendResponse(false, 'Not authorized to manage players'));
   }
 
+  if (typeof newName !== 'string' || !newName.trim()) {
+    return res.status(400).json(sendResponse(false, 'newName is required'));
+  }
+
+  if (newPlayerId && !mongoose.Types.ObjectId.isValid(newPlayerId)) {
+    return res.status(400).json(sendResponse(false, 'Invalid newPlayerId'));
+  }
+
+  const trimmedNewName = newName.trim();
+  const oldUserId = oldPlayerId ? await resolveUserId(oldPlayerId) : null;
+  const newUserId = newPlayerId ? await resolveUserId(newPlayerId) : null;
+
   // 1. Update match.players
   if (oldPlayerId) {
-    match.players = match.players.filter(p => p.playerId?.toString() !== oldPlayerId.toString());
+    match.players = match.players.filter((p) => {
+      const pid = p.playerId?.toString();
+      return pid !== oldPlayerId.toString() && (!oldUserId || pid !== oldUserId.toString());
+    });
   } else if (oldPlayerName) {
-    match.players = match.players.filter(p => p.name !== oldPlayerName);
+    match.players = match.players.filter((p) => p.name !== oldPlayerName);
   }
 
   if (newPlayerId) {
-    match.players.push({ playerId: newPlayerId, name: newName, status: 'pending' });
+    const inviteUserId = newUserId || newPlayerId;
+    if (!match.players.some((p) => p.playerId?.toString() === inviteUserId.toString())) {
+      match.players.push({ playerId: inviteUserId, name: trimmedNewName, status: 'pending' });
+    }
   }
 
   // 2. Update the team player lists
-  match.teams.forEach(team => {
-    team.players = team.players.map(p => {
+  match.teams.forEach((team) => {
+    team.players = team.players.map((p) => {
       const matchIdAttr = p.playerId?.toString();
       if ((oldPlayerId && matchIdAttr === oldPlayerId.toString()) || (oldPlayerName && p.nameSnapshot === oldPlayerName)) {
         return {
           playerId: newPlayerId || null,
-          nameSnapshot: newName
+          nameSnapshot: trimmedNewName
         };
       }
       return p;
     });
   });
 
+  // 3. Update active on-field players if replaced player was currently on-field
+  if (match.current) {
+    const newFieldId = newPlayerId ? newPlayerId.toString() : trimmedNewName;
+    const matchesOld = (currentId) => {
+      if (!currentId) return false;
+      const curStr = currentId.toString();
+      return (oldPlayerId && curStr === oldPlayerId.toString()) || (oldPlayerName && curStr === oldPlayerName);
+    };
+
+    if (matchesOld(match.current.strikerId)) match.current.strikerId = newFieldId;
+    if (matchesOld(match.current.nonStrikerId)) match.current.nonStrikerId = newFieldId;
+    if (matchesOld(match.current.bowlerId)) match.current.bowlerId = newFieldId;
+  }
+
   await match.save();
 
-  // 3. Send notification to new player
+  const enrichedMatch = matchService.enrichMatchWithNames(match);
+  const io = req.app.get('io');
+  if (io) {
+    io.to(match.matchId).emit('score-updated', enrichedMatch);
+  }
+
+  // 4. Send notification to new player
   if (newPlayerId) {
     await notificationService.sendNotification({
-      userId: newPlayerId,
+      userId: newUserId || newPlayerId,
       type: 'player_invite',
       title: 'Match Invitation',
       message: `You have been invited to join the match: ${match.matchId}`,
@@ -475,7 +642,7 @@ const replacePlayer = catchAsync(async (req, res) => {
     });
   }
 
-  res.status(200).json(sendResponse(true, 'Player replaced successfully', match));
+  res.status(200).json(sendResponse(true, 'Player replaced successfully', enrichedMatch));
 });
 
 /**
@@ -491,20 +658,34 @@ const updateToss = catchAsync(async (req, res) => {
     return res.status(404).json(sendResponse(false, 'Match not found'));
   }
 
+  if (match.status !== 'waiting') {
+    return res.status(400).json(sendResponse(false, 'Toss can only be updated while match is waiting'));
+  }
+
+  const teamNames = (match.teams || []).map((t) => t.name);
+  if (!winner || !teamNames.includes(winner)) {
+    return res.status(400).json(sendResponse(false, 'Toss winner must be one of the match teams'));
+  }
+
+  if (!['bat', 'bowl'].includes(decision)) {
+    return res.status(400).json(sendResponse(false, 'Toss decision must be bat or bowl'));
+  }
+
   match.toss = {
     winner,
     decision,
-    meta: { chosenCoin }
+    meta: chosenCoin !== undefined ? { chosenCoin } : (match.toss?.meta || {}),
   };
 
   await match.save();
 
+  const enrichedMatch = matchService.enrichMatchWithNames(match);
   const io = req.app.get('io');
   if (io) {
-    io.to(match.matchId).emit('toss-updated', match);
+    io.to(match.matchId).emit('toss-updated', enrichedMatch);
   }
 
-  res.status(200).json(sendResponse(true, 'Toss result updated', match));
+  res.status(200).json(sendResponse(true, 'Toss result updated', enrichedMatch));
 });
 
 /**
@@ -526,8 +707,13 @@ const deleteMatch = catchAsync(async (req, res) => {
 
   await Match.deleteOne({ _id: match._id });
 
-  // Clean up associated performances (optional but good)
-  await Performance.deleteMany({ matchId: match._id });
+  // Clean up associated performances and social records
+  await Promise.all([
+    Performance.deleteMany({ matchId: match._id }),
+    MatchLike.deleteMany({ matchId: match._id }),
+    MatchBookmark.deleteMany({ matchId: match._id }),
+    MatchComment.deleteMany({ matchId: match._id }),
+  ]);
 
   const io = req.app.get('io');
   if (io) {
@@ -563,22 +749,12 @@ const setCurrentPlayers = catchAsync(async (req, res) => {
     return res.status(400).json(sendResponse(false, 'Invalid role. Must be striker, nonStriker, or bowler'));
   }
 
-  // Determine batting/bowling team from toss (same logic as startMatch)
-  let battingTeamIndex = 0;
-  if (match.toss && match.toss.winner && match.toss.decision) {
-    const isWinnerBatting = match.toss.decision === 'bat';
-    if (match.teams[0].name === match.toss.winner) {
-      battingTeamIndex = isWinnerBatting ? 0 : 1;
-    } else if (match.teams[1].name === match.toss.winner) {
-      battingTeamIndex = isWinnerBatting ? 1 : 0;
-    }
-  }
-  const bowlingTeamIndex = battingTeamIndex === 0 ? 1 : 0;
+  const { battingTeam, bowlingTeam } = matchService.getInningsTeams(match);
+  const teamToCheck = (role === 'bowler') ? bowlingTeam : battingTeam;
 
-  const teamToCheck = (role === 'bowler') ? match.teams[bowlingTeamIndex] : match.teams[battingTeamIndex];
-
-  const playerInTeam = teamToCheck?.players?.find(p =>
-    (p.playerId?.toString() === playerId) || (p.nameSnapshot === playerId)
+  const playerIdStr = String(playerId);
+  const playerInTeam = teamToCheck?.players?.find((p) =>
+    ((p.playerId?._id || p.playerId)?.toString() === playerIdStr) || (p.nameSnapshot === playerIdStr)
   );
 
   if (!playerInTeam) {
@@ -589,11 +765,11 @@ const setCurrentPlayers = catchAsync(async (req, res) => {
   if (!match.current) match.current = {};
 
   if (role === 'striker') {
-    match.current.strikerId = playerId;
+    match.current.strikerId = playerIdStr;
   } else if (role === 'nonStriker') {
-    match.current.nonStrikerId = playerId;
+    match.current.nonStrikerId = playerIdStr;
   } else if (role === 'bowler') {
-    match.current.bowlerId = playerId;
+    match.current.bowlerId = playerIdStr;
   }
 
   await match.save();
@@ -620,6 +796,10 @@ const startSecondInnings = catchAsync(async (req, res) => {
     return res.status(404).json(sendResponse(false, 'Match not found'));
   }
 
+  if (match.innings === 2) {
+    return res.status(400).json(sendResponse(false, 'Second innings has already started'));
+  }
+
   const isOldCompleted = match.status === 'completed' && (match.innings === 1 || !match.innings);
   if (match.status !== 'break' && !isOldCompleted) {
     return res.status(400).json(sendResponse(false, 'Match must be in a break to start second innings'));
@@ -642,33 +822,21 @@ const startSecondInnings = catchAsync(async (req, res) => {
 
   match.status = 'live';
   match.innings = 2;
-  
+
   // reset scores for new innings
   match.score.runs = 0;
   match.score.wickets = 0;
   match.score.overs = 0;
   match.score.balls = 0;
-  let firstBattingTeam = match.teams[0];
-  let firstBowlingTeam = match.teams[1];
 
-  if (match.toss && match.toss.winner && match.toss.decision) {
-    const isWinnerBatting = match.toss.decision === 'bat';
-    if (match.teams[0].name === match.toss.winner) {
-      firstBattingTeam = isWinnerBatting ? match.teams[0] : match.teams[1];
-      firstBowlingTeam = isWinnerBatting ? match.teams[1] : match.teams[0];
-    } else if (match.teams[1].name === match.toss.winner) {
-      firstBattingTeam = isWinnerBatting ? match.teams[1] : match.teams[0];
-      firstBowlingTeam = isWinnerBatting ? match.teams[0] : match.teams[1];
-    }
-  }
+  const { battingTeam: secondBattingTeam, bowlingTeam: secondBowlingTeam } = matchService.getInningsTeams(match);
 
-  // For 2nd innings, swap the teams
-  const secondBattingTeam = firstBowlingTeam;
-  const secondBowlingTeam = firstBattingTeam;
-
-  match.current.strikerId = secondBattingTeam.players[0]?.playerId || secondBattingTeam.players[0]?.nameSnapshot || null;
-  match.current.nonStrikerId = secondBattingTeam.players[1]?.playerId || secondBattingTeam.players[1]?.nameSnapshot || null;
-  match.current.bowlerId = secondBowlingTeam.players[0]?.playerId || secondBowlingTeam.players[0]?.nameSnapshot || null;
+  match.current = {
+    strikerId: getTeamPlayerId(secondBattingTeam?.players?.[0]),
+    nonStrikerId: getTeamPlayerId(secondBattingTeam?.players?.[1]),
+    bowlerId: getTeamPlayerId(secondBowlingTeam?.players?.[0]),
+    freeHit: false,
+  };
   match.currentOver = [];
 
   await match.save();

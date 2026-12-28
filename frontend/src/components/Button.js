@@ -3,18 +3,7 @@ import { TouchableOpacity, Text, ActivityIndicator, StyleSheet, View } from 'rea
 import { useTheme } from '~/hooks/useTheme';
 
 /**
- * Button — Multi-variant reusable button component with neon glow
- *
- * @param {string}   title       - Button label text
- * @param {function} onPress     - Press handler
- * @param {'primary'|'secondary'|'danger'|'ghost'} variant
- * @param {'sm'|'md'|'lg'}  size
- * @param {boolean}  disabled    - Disabled state
- * @param {boolean}  loading     - Shows ActivityIndicator when true
- * @param {object}   style       - Additional container style overrides
- * @param {object}   textStyle   - Additional text style overrides
- * @param {React.ReactNode} leftIcon  - Icon element to show left of title
- * @param {React.ReactNode} rightIcon - Icon element to show right of title
+ * Button — Flat Instagram-style button (zero neon shadows/glow).
  */
 function Button({
   title,
@@ -28,9 +17,12 @@ function Button({
   leftIcon,
   rightIcon,
 }) {
-  const { colors, borderRadius, spacing, isDark } = useTheme();
+  const { colors, borderRadius, spacing } = useTheme();
 
-  const styles = createStyles(colors, borderRadius, spacing, isDark);
+  const styles = React.useMemo(
+    () => createStyles(colors, borderRadius, spacing),
+    [colors, borderRadius, spacing]
+  );
 
   const isDisabled = disabled || loading;
 
@@ -48,10 +40,7 @@ function Button({
       activeOpacity={0.75}
     >
       {loading ? (
-        <ActivityIndicator
-          size="small"
-          color={getSpinnerColor(variant, colors)}
-        />
+        <ActivityIndicator size="small" color={getSpinnerColor(variant, colors)} />
       ) : (
         <View style={styles.content}>
           {leftIcon && <View style={styles.iconLeft}>{leftIcon}</View>}
@@ -76,24 +65,27 @@ function Button({
 
 function getSpinnerColor(variant, colors) {
   switch (variant) {
-    case 'primary':  return colors.textOnPrimary;
-    case 'danger':   return colors.textOnDanger;
-    case 'secondary': return colors.primary;
-    case 'ghost':    return colors.primary;
-    default:         return colors.textOnPrimary;
+    case 'primary':
+      return colors.textOnPrimary;
+    case 'danger':
+      return colors.textOnDanger;
+    case 'secondary':
+    case 'outline':
+    case 'ghost':
+      return colors.textPrimary;
+    default:
+      return colors.textOnPrimary;
   }
 }
 
-function createStyles(colors, borderRadius, spacing, isDark) {
+function createStyles(colors, borderRadius, spacing) {
   return StyleSheet.create({
-    // ── Base ──────────────────────────────────────────────────────────────────
     base: {
-      borderRadius: borderRadius.lg,
+      borderRadius: borderRadius.md,
       alignItems: 'center',
       justifyContent: 'center',
       flexDirection: 'row',
-      borderWidth: 1.5,
-      borderColor: 'transparent',
+      borderWidth: 0,
     },
     content: {
       flexDirection: 'row',
@@ -107,82 +99,66 @@ function createStyles(colors, borderRadius, spacing, isDark) {
       marginLeft: spacing[2],
     },
 
-    // ── Sizes ─────────────────────────────────────────────────────────────────
     size_sm: {
-      paddingVertical: spacing[2],
-      paddingHorizontal: spacing[4],
-      minHeight: 36,
+      paddingVertical: 6,
+      paddingHorizontal: 14,
+      minHeight: 34,
     },
     size_md: {
-      paddingVertical: spacing[3],
-      paddingHorizontal: spacing[6],
-      minHeight: 48,
+      paddingVertical: 10,
+      paddingHorizontal: 18,
+      minHeight: 42,
     },
     size_lg: {
-      paddingVertical: spacing[4],
-      paddingHorizontal: spacing[8],
-      minHeight: 56,
+      paddingVertical: 13,
+      paddingHorizontal: 24,
+      minHeight: 48,
     },
 
-    // ── Variants — Neon Glow ──────────────────────────────────────────────────
     variant_primary: {
       backgroundColor: colors.primary,
-      borderColor: colors.primary,
-      shadowColor: colors.primary,
-      shadowOffset: { width: 0, height: 0 },
-      shadowOpacity: isDark ? 0.4 : 0.2,
-      shadowRadius: isDark ? 12 : 6,
-      elevation: 6,
     },
     variant_secondary: {
-      backgroundColor: colors.glassBg,
-      borderColor: colors.primary,
-      shadowColor: colors.primary,
-      shadowOffset: { width: 0, height: 0 },
-      shadowOpacity: isDark ? 0.2 : 0.05,
-      shadowRadius: isDark ? 8 : 4,
-      elevation: 3,
+      backgroundColor: colors.chipBg,
+    },
+    variant_outline: {
+      backgroundColor: 'transparent',
+      borderWidth: 1,
+      borderColor: colors.border,
     },
     variant_danger: {
       backgroundColor: colors.danger,
-      borderColor: colors.danger,
-      shadowColor: colors.danger,
-      shadowOffset: { width: 0, height: 0 },
-      shadowOpacity: isDark ? 0.4 : 0.2,
-      shadowRadius: isDark ? 12 : 6,
-      elevation: 6,
     },
     variant_ghost: {
       backgroundColor: 'transparent',
-      borderColor: 'transparent',
     },
 
-    // ── Disabled ──────────────────────────────────────────────────────────────
     disabled: {
       opacity: 0.45,
     },
 
-    // ── Text base ─────────────────────────────────────────────────────────────
     text: {
-      fontWeight: '700',
-      letterSpacing: 0.5,
+      fontWeight: '600',
+      letterSpacing: 0,
     },
     text_sm: {
       fontSize: 13,
     },
     text_md: {
-      fontSize: 15,
+      fontSize: 14,
     },
     text_lg: {
-      fontSize: 17,
+      fontSize: 15,
     },
 
-    // ── Text variants ─────────────────────────────────────────────────────────
     text_primary: {
       color: colors.textOnPrimary,
     },
     text_secondary: {
-      color: colors.primary,
+      color: colors.chipText,
+    },
+    text_outline: {
+      color: colors.textPrimary,
     },
     text_danger: {
       color: colors.textOnDanger,
@@ -191,7 +167,7 @@ function createStyles(colors, borderRadius, spacing, isDark) {
       color: colors.primary,
     },
     textDisabled: {
-      opacity: 0.7,
+      opacity: 0.75,
     },
   });
 }

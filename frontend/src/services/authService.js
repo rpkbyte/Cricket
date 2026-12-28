@@ -1,11 +1,22 @@
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { userApi } from './api';
+import { disconnectSocket } from './socket';
 import store from '../store';
-import { loginSuccess, logout, setLoading, setError, setAuth, setPlayerProfile } from '../store/authSlice';
-
+import { loginSuccess, logout, setLoading, setError, setAuth } from '../store/authSlice';
+import { resetMatch } from '../store/matchSlice';
+import { clearNotifications } from '../store/notificationSlice';
 
 const AUTH_STORAGE_KEY = '@cricket_auth_data';
+
+const getGoogleSignin = () => {
+  if (Platform.OS === 'web') return null;
+  try {
+    return require('@react-native-google-signin/google-signin');
+  } catch (e) {
+    return null;
+  }
+};
 
 /**
  * Auth Service — handles Google login and session persistence
@@ -30,9 +41,12 @@ export const authService = {
       const data = await AsyncStorage.getItem(AUTH_STORAGE_KEY);
       if (data) {
         const parsedData = JSON.parse(data);
-        store.dispatch(loginSuccess(parsedData));
-        // Refresh profile to get latest stats
-        authService.refreshProfile();
+        if (parsedData?.token) {
+          store.dispatch(loginSuccess(parsedData));
+          authService.refreshProfile();
+        } else {
+          await AsyncStorage.removeItem(AUTH_STORAGE_KEY);
+        }
       }
     } catch (error) {
       console.error('[AuthService] Error loading auth data:', error);
@@ -46,19 +60,44 @@ export const authService = {
     try {
       const response = await userApi.getProfile();
       if (response.success) {
-        // response.data is { user, playerProfile, stats }
-        store.dispatch(setAuth({
+        const token = store.getState().auth.token;
+        if (!token) return;
+        const authData = {
           user: response.data.user,
           playerProfile: response.data.playerProfile,
-          token: store.getState().auth.token
-        }));
+          followersCount: response.data.followersCount ?? 0,
+          followingCount: response.data.followingCount ?? 0,
+          token,
+        };
+        store.dispatch(setAuth(authData));
+        await authService.saveAuthData(authData);
       }
     } catch (error) {
       console.error('[AuthService] Error refreshing profile:', error);
       if (error.status === 401) {
-        authService.logout();
+        await authService.logout();
       }
     }
+  },
+
+  /**
+   * Update user profile & sync Redux + AsyncStorage
+   */
+  updateProfile: async (updates) => {
+    const response = await userApi.updateProfile(updates);
+    if (response.success) {
+      const token = store.getState().auth.token;
+      const authData = {
+        user: response.data.user,
+        playerProfile: response.data.playerProfile,
+        followersCount: response.data.followersCount ?? store.getState().auth.followersCount ?? 0,
+        followingCount: response.data.followingCount ?? store.getState().auth.followingCount ?? 0,
+        token,
+      };
+      store.dispatch(setAuth(authData));
+      await authService.saveAuthData(authData);
+    }
+    return response;
   },
 
   /**
@@ -69,14 +108,16 @@ export const authService = {
     try {
       const response = await userApi.loginWithGoogle(idToken);
       if (response.success) {
-        // response.data is { token, user, playerProfile }
         const authData = {
           token: response.data.token,
           user: response.data.user,
           playerProfile: response.data.playerProfile,
+          followersCount: response.data.followersCount ?? 0,
+          followingCount: response.data.followingCount ?? 0,
         };
         store.dispatch(loginSuccess(authData));
         await authService.saveAuthData(authData);
+        authService.refreshProfile();
       } else {
         store.dispatch(setError(response.message || 'Login failed'));
       }
@@ -93,14 +134,28 @@ export const authService = {
   logout: async () => {
     try {
       await AsyncStorage.removeItem(AUTH_STORAGE_KEY);
-      // Native Google Sign-Out
-      await GoogleSignin.signOut();
-      store.dispatch(logout());
     } catch (error) {
-      console.error('[AuthService] Error during logout:', error);
-      // Even if Google sign out fails, we should clear local state
-      store.dispatch(logout());
+      console.error('[AuthService] Error removing auth storage:', error);
     }
+
+    try {
+      const googleMod = getGoogleSignin();
+      const GoogleSignin = googleMod?.GoogleSignin;
+      if (typeof GoogleSignin?.hasPreviousSignIn === 'function') {
+        if (GoogleSignin.hasPreviousSignIn()) {
+          await GoogleSignin.signOut();
+        }
+      } else if (typeof GoogleSignin?.signOut === 'function') {
+        await GoogleSignin.signOut();
+      }
+    } catch (error) {
+      console.warn('[AuthService] Google Sign-Out skipped/failed:', error);
+    }
+
+    disconnectSocket();
+    store.dispatch(logout());
+    store.dispatch(resetMatch());
+    store.dispatch(clearNotifications());
   },
 };
 

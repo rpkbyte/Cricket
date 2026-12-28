@@ -1,5 +1,5 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
-import { notificationApi, matchApi } from '~/services/api';
+import { notificationApi } from '~/services/api';
 
 const initialState = {
   notifications: [],
@@ -49,9 +49,20 @@ const notificationSlice = createSlice({
   initialState,
   reducers: {
     addNotification: (state, action) => {
-      state.notifications.unshift(action.payload);
-      state.unreadCount += 1;
+      const notification = action.payload;
+      if (!notification) return;
+      if (
+        notification._id &&
+        state.notifications.some((n) => n._id === notification._id)
+      ) {
+        return;
+      }
+      state.notifications.unshift(notification);
+      if (!notification.read) {
+        state.unreadCount += 1;
+      }
     },
+    clearNotifications: () => initialState,
   },
   extraReducers: (builder) => {
     builder
@@ -77,11 +88,16 @@ const notificationSlice = createSlice({
       .addCase(handleNotificationActionThunk.fulfilled, (state, action) => {
         const index = state.notifications.findIndex((n) => n._id === action.payload.id);
         if (index !== -1) {
-          state.notifications[index] = action.payload.notification;
+          const prev = state.notifications[index];
+          const updated = action.payload.notification;
+          if (!prev.read && updated?.read) {
+            state.unreadCount = Math.max(0, state.unreadCount - 1);
+          }
+          state.notifications[index] = updated;
         }
       });
   },
 });
 
-export const { addNotification } = notificationSlice.actions;
+export const { addNotification, clearNotifications } = notificationSlice.actions;
 export default notificationSlice.reducer;

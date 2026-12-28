@@ -8,7 +8,7 @@ const userService = require('../services/userService');
  * @access  Private
  */
 const getMe = catchAsync(async (req, res) => {
-  const profile = await userService.getFullProfile(req.user._id);
+  const profile = await userService.getFullProfile(req.user._id, req.user._id);
   res.status(200).json(sendResponse(true, 'Profile fetched successfully', profile));
 });
 

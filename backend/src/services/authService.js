@@ -13,6 +13,12 @@ const googleClient = new OAuth2Client(config.google.clientId);
  * @returns {Object} Google user payload { sub, email, name, picture }
  */
 const verifyGoogleToken = async (idToken) => {
+  if (!config.google.clientId) {
+    throw new AppError('Google OAuth client ID is not configured', 500);
+  }
+  if (!idToken || typeof idToken !== 'string') {
+    throw new AppError('Google ID token is required', 400);
+  }
   try {
     const ticket = await googleClient.verifyIdToken({
       idToken,
@@ -36,16 +42,38 @@ const verifyGoogleToken = async (idToken) => {
  * @returns {Object} User document
  */
 const findOrCreateUser = async (googleProfile) => {
+  const normalizedEmail = googleProfile.email ? googleProfile.email.toLowerCase().trim() : undefined;
   let user = await User.findOne({ providerId: googleProfile.sub });
+
+  if (!user && normalizedEmail) {
+    user = await User.findOne({ email: normalizedEmail });
+  }
 
   if (!user) {
     user = await User.create({
       provider: 'google',
       providerId: googleProfile.sub,
-      email: googleProfile.email,
+      email: normalizedEmail,
       name: googleProfile.name,
       avatar: googleProfile.picture,
     });
+  } else {
+    let hasChanges = false;
+    if (googleProfile.sub && user.providerId !== googleProfile.sub) {
+      user.providerId = googleProfile.sub;
+      hasChanges = true;
+    }
+    if (googleProfile.name && user.name !== googleProfile.name) {
+      user.name = googleProfile.name;
+      hasChanges = true;
+    }
+    if (googleProfile.picture && user.avatar !== googleProfile.picture) {
+      user.avatar = googleProfile.picture;
+      hasChanges = true;
+    }
+    if (hasChanges) {
+      await user.save();
+    }
   }
 
   return user;

@@ -15,13 +15,28 @@ export const playSound = async (type) => {
     if (!uri) return;
 
     if (!loadedSounds[type]) {
-       const { sound } = await Audio.Sound.createAsync({ uri });
-       loadedSounds[type] = sound;
+      const { sound } = await Audio.Sound.createAsync({ uri });
+      loadedSounds[type] = sound;
     }
-    
+
     // Play from beginning
     await loadedSounds[type].replayAsync();
   } catch (err) {
     console.warn(`[Audio] Failed to play sound for ${type}:`, err);
+  }
+};
+
+/**
+ * Unload all cached sound objects to free native audio resources.
+ */
+export const unloadSounds = async () => {
+  const entries = Object.entries(loadedSounds);
+  for (const [type, sound] of entries) {
+    delete loadedSounds[type];
+    try {
+      await sound?.unloadAsync();
+    } catch (err) {
+      console.warn(`[Audio] Failed to unload sound for ${type}:`, err);
+    }
   }
 };

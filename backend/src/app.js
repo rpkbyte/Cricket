@@ -12,14 +12,18 @@ const { sendResponse } = require('./utils/response');
 
 const app = express();
 
+// Trust first proxy hop (needed by express-rate-limit when X-Forwarded-For is set)
+app.set('trust proxy', 1);
+
 // --- Security Middleware ---
 // Set security HTTP headers
 app.use(helmet());
 
-// Enable CORS
+// Enable CORS (reflect request origin when wildcard is configured with credentials: true)
+const corsOrigin = config.corsOrigins === '*' ? true : config.corsOrigins;
 app.use(
   cors({
-    origin: config.corsOrigins,
+    origin: corsOrigin,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-device-id'],
     credentials: true,
@@ -30,14 +34,16 @@ app.use(
 const limiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.max,
-  message: sendResponse(false, 'Too many requests from this IP, please try again later.'),
+  handler: (req, res) => {
+    res.status(429).json(sendResponse(false, 'Too many requests from this IP, please try again later.'));
+  },
 });
 app.use('/api', limiter);
 
 // --- Body Parsers & Sanitization ---
 // Body parser, reading data from body into req.body
-app.use(express.json({ limit: '10kb' }));
-app.use(express.urlencoded({ extended: true, limit: '10kb' }));
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
 // Data sanitization against NoSQL query injection (Express 5 compatibility fix)
 app.use((req, res, next) => {

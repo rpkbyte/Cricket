@@ -14,6 +14,12 @@ const playerProfileSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    bio: {
+      type: String,
+      trim: true,
+      maxlength: 160,
+      default: '',
+    },
     role: {
       type: String,
       enum: ['batsman', 'bowler', 'allrounder'],

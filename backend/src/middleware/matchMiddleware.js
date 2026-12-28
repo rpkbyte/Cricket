@@ -2,6 +2,9 @@ const Match = require('../models/Match');
 const { sendResponse } = require('../utils/response');
 const catchAsync = require('../utils/catchAsync');
 
+const isCreatorOfMatch = (match, userId) =>
+  Boolean(userId && match.createdByUserId && match.createdByUserId.toString() === userId);
+
 /**
  * Middleware to check if the user has permission to score the match.
  * Allow scoring if:
@@ -16,9 +19,9 @@ const canScoreMatch = catchAsync(async (req, res, next) => {
     return res.status(404).json(sendResponse(false, 'Match not found'));
   }
 
-  const userId = req.user._id.toString();
-  const isCreator = match.createdByUserId.toString() === userId;
-  const isScorer = match.scorers.some(id => id.toString() === userId);
+  const userId = req.user?._id?.toString();
+  const isCreator = isCreatorOfMatch(match, userId);
+  const isScorer = Boolean(userId) && (match.scorers || []).some((id) => id && id.toString() === userId);
 
   if (!isCreator && !isScorer) {
     return res.status(403).json(sendResponse(false, 'Not authorized to score this match'));
@@ -39,8 +42,8 @@ const isMatchCreator = catchAsync(async (req, res, next) => {
     return res.status(404).json(sendResponse(false, 'Match not found'));
   }
 
-  const userId = req.user._id.toString();
-  const isCreator = match.createdByUserId.toString() === userId;
+  const userId = req.user?._id?.toString();
+  const isCreator = isCreatorOfMatch(match, userId);
 
   if (!isCreator) {
     return res.status(403).json(sendResponse(false, 'Only the match creator can perform this action'));

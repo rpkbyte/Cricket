@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import {
   API_BASE_URL,
   SOCKET_URL,
@@ -6,12 +7,14 @@ import {
   GOOGLE_WEB_CLIENT_ID,
 } from '@env';
 
+const DEFAULT_HOST = Platform.OS === 'web' ? 'http://localhost:5000' : 'http://10.235.109.72:5000';
+
 export const ENV = {
   // Base API URL
-  API_BASE_URL: API_BASE_URL || 'http://10.235.109.72:5000/api/v1',
+  API_BASE_URL: API_BASE_URL || `${DEFAULT_HOST}/api/v1`,
 
   // WebSocket URL for live match updates
-  SOCKET_URL: SOCKET_URL || 'http://10.235.109.72:5000',
+  SOCKET_URL: SOCKET_URL || DEFAULT_HOST,
 
   // App version
   APP_VERSION: '1.0.0',
@@ -53,13 +56,17 @@ export const MATCH_TYPES = {
 // Navigation screen names
 export const SCREENS = {
   HOME: 'Home',
+  EXPLORE: 'Explore',
+  HISTORY: 'Explore',
+  CREATE: 'Create',
+  QUICK_MATCH: 'Create',
+  LIVE_TAB: 'LiveTab',
   LIVE_MATCH: 'LiveMatch',
   MATCH_LIST: 'MatchList',
   SCORECARD: 'Scorecard',
   SETTINGS: 'Settings',
-  QUICK_MATCH: 'QuickMatch',
-  HISTORY: 'History',
   PROFILE: 'Profile',
+  USER_PROFILE: 'UserProfile',
   NOTIFICATIONS: 'Notifications',
   TOSS: 'Toss',
   MAIN_TABS: 'MainTabs',

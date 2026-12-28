@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -12,15 +12,17 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  Switch,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
+import { useSelector } from 'react-redux';
 import { useTheme } from '~/hooks/useTheme';
 import Header from '~/components/Header';
-import Button from '~/components/Button';
+import Avatar from '~/components/Avatar';
 import { matchApi, playerApi } from '~/services/api';
 import { SCREENS } from '~/constants';
+import { selectIsLoggedIn } from '~/store/authSlice';
 
 const MATCH_FORMATS = [
   { id: 'T10', label: 'T10', overs: 10 },
@@ -29,109 +31,218 @@ const MATCH_FORMATS = [
   { id: 'custom', label: 'Custom', overs: 5 },
 ];
 
+const INITIAL_CONFIG = {
+  format: 'T20',
+  overs: '20',
+  maxPlayers: '11',
+  isPublic: true,
+};
+
+const INITIAL_TEAMS = {
+  teamA: { name: 'Team A', players: [] },
+  teamB: { name: 'Team B', players: [] },
+};
+
+/**
+ * QuickMatchScreen (Tab 3 — Create +)
+ * Stepped Instagram creation header (Cancel | New Match / Team Setup | Next / Share in #0095F6)
+ */
 function QuickMatchScreen() {
-  const { colors, spacing, borderRadius, isDark } = useTheme();
+  const { colors, isDark } = useTheme();
   const navigation = useNavigation();
-  const styles = createStyles(colors, spacing, borderRadius, isDark);
+  const isLoggedIn = useSelector(selectIsLoggedIn);
+  const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
 
-  // Step 1: Match Config
-  const [config, setConfig] = useState({
-    format: 'T20',
-    overs: '20',
-    maxPlayers: '11',
-    isPublic: true,
-  });
+  const [config, setConfig] = useState(INITIAL_CONFIG);
+  const [teams, setTeams] = useState(INITIAL_TEAMS);
 
-  // Step 2: Team Setup
-  const [teams, setTeams] = useState({
-    teamA: { name: 'Team A', players: [] },
-    teamB: { name: 'Team B', players: [] },
-  });
-
-  // Player Search
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
   const [activeTeam, setActiveTeam] = useState('teamA');
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      fadeAnim.stopAnimation();
+    };
+  }, [fadeAnim]);
+
+  const validateStep1 = () => {
+    const oversText = String(config.overs || '').trim();
+    const maxPlayersText = String(config.maxPlayers || '').trim();
+    const oversNum = Number(oversText);
+    const maxPlayersNum = Number(maxPlayersText);
+
+    if (!oversText || !Number.isInteger(oversNum) || oversNum < 1 || oversNum > 100) {
+      Alert.alert('Invalid Overs', 'Enter a whole number of overs between 1 and 100.');
+      return null;
+    }
+
+    if (!maxPlayersText || !Number.isInteger(maxPlayersNum) || maxPlayersNum < 1 || maxPlayersNum > 15) {
+      Alert.alert('Invalid Players per Team', 'Enter a whole number between 1 and 15.');
+      return null;
+    }
+
+    return { oversNum, maxPlayersNum };
+  };
+
+  const resetForm = () => {
+    setStep(1);
+    setConfig(INITIAL_CONFIG);
+    setTeams(INITIAL_TEAMS);
+    setSearchQuery('');
+    setSearchResults([]);
+    setActiveTeam('teamA');
+    fadeAnim.setValue(1);
+  };
+
+  const handleCancel = () => {
+    if (step === 2) {
+      prevStep();
+      return;
+    }
+    resetForm();
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate(SCREENS.HOME);
+    }
+  };
 
   const nextStep = () => {
-    Animated.timing(fadeAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start(() => {
+    if (!validateStep1()) return;
+    Animated.timing(fadeAnim, { toValue: 0, duration: 150, useNativeDriver: true }).start(({ finished }) => {
+      if (!isMountedRef.current || !finished) return;
       setStep(2);
-      Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }).start();
+      Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
     });
   };
 
   const prevStep = () => {
-    Animated.timing(fadeAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start(() => {
+    Animated.timing(fadeAnim, { toValue: 0, duration: 150, useNativeDriver: true }).start(({ finished }) => {
+      if (!isMountedRef.current || !finished) return;
       setStep(1);
-      Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }).start();
+      Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
     });
   };
 
   const handleSearch = async (query) => {
     setSearchQuery(query);
-    if (query.length < 3) {
+    const trimmed = query.trim();
+    if (trimmed.length < 3) {
       setSearchResults([]);
       return;
     }
 
     setSearching(true);
     try {
-      const response = await playerApi.searchPlayers(query);
-      if (response.success) {
-        setSearchResults(response.data);
+      const response = await playerApi.searchPlayers(trimmed);
+      if (isMountedRef.current && response.success) {
+        setSearchResults(response.data || []);
       }
     } catch (error) {
       console.error('Search error:', error);
     } finally {
-      setSearching(false);
+      if (isMountedRef.current) {
+        setSearching(false);
+      }
     }
   };
 
   const addPlayer = (team, player) => {
     const currentPlayers = teams[team].players;
-    if (currentPlayers.length >= parseInt(config.maxPlayers)) {
-      Alert.alert('Max Players Reached', `This match allows only ${config.maxPlayers} players per team.`);
+    const maxPlayersNum = parseInt(config.maxPlayers, 10) || 11;
+    if (currentPlayers.length >= maxPlayersNum) {
+      Alert.alert('Max Players Reached', `This match allows only ${maxPlayersNum} players per team.`);
       return;
     }
 
-    // Check if player already added
+    const rawName = (player.displayName || player.name || '').trim();
+    if (!player._id && !rawName) {
+      Alert.alert('Invalid Name', 'Please enter a valid player name.');
+      return;
+    }
+
     const playerId = player._id || player.id;
-    const exists = currentPlayers.find(p => (p._id || p.id || p.name) === (playerId || player.name));
+    const normalizedKey = playerId || rawName.toLowerCase();
+    const exists = currentPlayers.find(
+      (p) => (p._id || p.id || (p.displayName || p.name || '').trim().toLowerCase()) === normalizedKey
+    );
     if (exists) {
       Alert.alert('Duplicate Player', 'This player is already in the team.');
       return;
     }
 
-    setTeams({
-      ...teams,
+    const playerToAdd = player._id ? player : { ...player, name: rawName };
+
+    setTeams((prev) => ({
+      ...prev,
       [team]: {
-        ...teams[team],
-        players: [...currentPlayers, player],
+        ...prev[team],
+        players: [...prev[team].players, playerToAdd],
       },
-    });
+    }));
     setSearchQuery('');
     setSearchResults([]);
   };
 
+  const handleAddGuest = () => {
+    const trimmedName = searchQuery.trim();
+    if (!trimmedName) {
+      Alert.alert('Invalid Name', 'Please enter a guest player name.');
+      return;
+    }
+    addPlayer(activeTeam, { name: trimmedName });
+  };
+
   const removePlayer = (team, identifier) => {
-    setTeams({
-      ...teams,
+    setTeams((prev) => ({
+      ...prev,
       [team]: {
-        ...teams[team],
-        players: teams[team].players.filter(p => (p._id || p.id || p.name) !== identifier),
+        ...prev[team],
+        players: prev[team].players.filter((p) => (p._id || p.id || p.name) !== identifier),
       },
-    });
+    }));
   };
 
   const createMatch = async () => {
-    if (teams.teamA.players.length < 2 || teams.teamB.players.length < 2) {
-      Alert.alert('Error', 'Each team must have at least 2 players');
+    if (!isLoggedIn) {
+      Alert.alert('Sign in required', 'Sign in on the Profile tab before creating a match.');
+      return;
+    }
+    const validated = validateStep1();
+    if (!validated) return;
+    const { oversNum, maxPlayersNum } = validated;
+
+    const teamAName = teams.teamA.name.trim();
+    const teamBName = teams.teamB.name.trim();
+    if (!teamAName || !teamBName) {
+      Alert.alert('Validation Error', 'Team names cannot be empty.');
+      return;
+    }
+
+    const minPlayers = maxPlayersNum === 1 ? 1 : 2;
+    if (teams.teamA.players.length < minPlayers || teams.teamB.players.length < minPlayers) {
+      Alert.alert(
+        'Validation Error',
+        `Each team must have at least ${minPlayers} player${minPlayers > 1 ? 's' : ''}.`
+      );
+      return;
+    }
+
+    if (teams.teamA.players.length > maxPlayersNum || teams.teamB.players.length > maxPlayersNum) {
+      Alert.alert(
+        'Validation Error',
+        `Each team cannot exceed ${maxPlayersNum} player${maxPlayersNum > 1 ? 's' : ''}.`
+      );
       return;
     }
 
@@ -140,467 +251,524 @@ function QuickMatchScreen() {
       const matchData = {
         matchId: `MATCH-${Math.floor(1000 + Math.random() * 9000)}`,
         format: config.format,
-        overs: parseInt(config.overs),
-        maxPlayers: parseInt(config.maxPlayers),
+        overs: oversNum,
+        maxPlayers: maxPlayersNum,
         isPublic: config.isPublic,
         teams: [
           {
-            name: teams.teamA.name,
-            players: teams.teamA.players.map(p => ({
+            name: teamAName,
+            players: teams.teamA.players.map((p) => ({
               playerId: p._id || null,
-              nameSnapshot: p.displayName || p.name
-            }))
+              nameSnapshot: (p.displayName || p.name || '').trim(),
+            })),
           },
           {
-            name: teams.teamB.name,
-            players: teams.teamB.players.map(p => ({
+            name: teamBName,
+            players: teams.teamB.players.map((p) => ({
               playerId: p._id || null,
-              nameSnapshot: p.displayName || p.name
-            }))
-          }
+              nameSnapshot: (p.displayName || p.name || '').trim(),
+            })),
+          },
         ],
         players: [
-          ...teams.teamA.players.filter(p => p._id).map(p => ({ playerId: p._id, name: p.displayName, status: 'pending' })),
-          ...teams.teamB.players.filter(p => p._id).map(p => ({ playerId: p._id, name: p.displayName, status: 'pending' }))
-        ]
+          ...teams.teamA.players
+            .filter((p) => p._id)
+            .map((p) => ({
+              playerId: p.userId?._id || p.userId || p._id,
+              name: p.displayName || p.name,
+              status: 'pending',
+            })),
+          ...teams.teamB.players
+            .filter((p) => p._id)
+            .map((p) => ({
+              playerId: p.userId?._id || p.userId || p._id,
+              name: p.displayName || p.name,
+              status: 'pending',
+            })),
+        ],
       };
 
       const response = await matchApi.createMatch(matchData);
       if (response.success) {
-        navigation.navigate(SCREENS.TOSS, { matchId: response.data.matchId });
+        const createdMatchId = response.data?.matchId;
+        resetForm();
+        navigation.navigate(SCREENS.TOSS, { matchId: createdMatchId });
       } else {
         Alert.alert('Error', response.message || 'Failed to create match');
       }
     } catch (error) {
       console.error('Create match error:', error);
-      Alert.alert('Error', 'An unexpected error occurred');
+      Alert.alert('Error', error?.message || 'An unexpected error occurred');
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
-  const renderStep1 = () => (
-    <ScrollView style={styles.stepContainer} showsVerticalScrollIndicator={false}>
-      <Text style={styles.stepTitle}>Match Configuration</Text>
-
-      <Text style={styles.label}>Match Format</Text>
-      <View style={styles.formatGrid}>
-        {MATCH_FORMATS.map((f) => (
-          <TouchableOpacity
-            key={f.id}
-            style={[styles.formatBtn, config.format === f.id && styles.formatBtnActive]}
-            onPress={() => setConfig({ ...config, format: f.id, overs: f.overs.toString() })}
-          >
-            <Text style={[styles.formatBtnText, config.format === f.id && styles.formatBtnTextActive]}>
-              {f.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <View style={styles.row}>
-        <View style={{ flex: 1, marginRight: spacing[2] }}>
-          <Text style={styles.label}>Overs</Text>
-          <TextInput
-            style={styles.input}
-            value={config.overs}
-            onChangeText={(v) => setConfig({ ...config, overs: v })}
-            keyboardType="numeric"
-            placeholder="e.g. 20"
-            placeholderTextColor={colors.textTertiary}
-          />
-        </View>
-        <View style={{ flex: 1, marginLeft: spacing[2] }}>
-          <Text style={styles.label}>Players per Team</Text>
-          <TextInput
-            style={styles.input}
-            value={config.maxPlayers}
-            onChangeText={(v) => setConfig({ ...config, maxPlayers: v })}
-            keyboardType="numeric"
-            placeholder="e.g. 11"
-            placeholderTextColor={colors.textTertiary}
-          />
-        </View>
-      </View>
-
-      <TouchableOpacity
-        style={styles.switchRow}
-        onPress={() => setConfig({ ...config, isPublic: !config.isPublic })}
-      >
-        <View>
-          <Text style={styles.switchLabel}>Public Match</Text>
-          <Text style={styles.switchSublabel}>Anyone can see and request to score</Text>
-        </View>
-        <Ionicons
-          name={config.isPublic ? 'checkbox' : 'square-outline'}
-          size={24}
-          color={config.isPublic ? colors.primary : colors.textTertiary}
-        />
-      </TouchableOpacity>
-
-      <Button
-        title="Next: Team Setup"
-        onPress={nextStep}
-        variant="primary"
-        style={{ marginTop: spacing[8] }}
+  return (
+    <View style={styles.screen}>
+      <StatusBar
+        barStyle={isDark ? 'light-content' : 'dark-content'}
+        backgroundColor={colors.background}
       />
-    </ScrollView>
-  );
 
-  const renderStep2 = () => (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : null}
-      style={{ flex: 1 }}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}
-    >
-      <ScrollView
-        style={styles.stepContainer}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingBottom: spacing[20] }}
-      >
-        <Text style={styles.stepTitle}>Team Setup</Text>
-
-        {/* Team Selector */}
-        <View style={styles.teamTabs}>
-          <TouchableOpacity
-            style={[styles.teamTab, activeTeam === 'teamA' && styles.teamTabActive]}
-            onPress={() => setActiveTeam('teamA')}
-          >
-            <Text style={[styles.teamTabText, activeTeam === 'teamA' && styles.teamTabTextActive]}>
-              {teams.teamA.name} ({teams.teamA.players.length})
-            </Text>
+      {/* Instagram Stepped Create Header: Cancel | Title | Next/Share */}
+      <Header
+        title={step === 1 ? 'New match' : 'Team setup'}
+        leftComponent={
+          <TouchableOpacity onPress={handleCancel} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Text style={styles.headerCancelText}>{step === 1 ? 'Cancel' : 'Back'}</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.teamTab, activeTeam === 'teamB' && styles.teamTabActive]}
-            onPress={() => setActiveTeam('teamB')}
-          >
-            <Text style={[styles.teamTabText, activeTeam === 'teamB' && styles.teamTabTextActive]}>
-              {teams.teamB.name} ({teams.teamB.players.length})
-            </Text>
-          </TouchableOpacity>
-        </View>
+        }
+        rightComponent={
+          step === 1 ? (
+            <TouchableOpacity onPress={nextStep} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Text style={styles.headerActionText}>Next</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              onPress={createMatch}
+              disabled={loading}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              {loading ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Text style={styles.headerActionText}>Share</Text>
+              )}
+            </TouchableOpacity>
+          )
+        }
+      />
 
-        <View style={styles.teamSection}>
-          <TextInput
-            style={[styles.input, { marginBottom: spacing[4] }]}
-            value={teams[activeTeam].name}
-            onChangeText={(v) => setTeams({ ...teams, [activeTeam]: { ...teams[activeTeam], name: v } })}
-            placeholder="Team Name"
-          />
+      {/* Step progress hairline */}
+      <View style={styles.stepBarTrack}>
+        <View style={[styles.stepBarFill, { width: step === 1 ? '50%' : '100%' }]} />
+      </View>
 
-          <Text style={styles.label}>Add Player</Text>
-          <View style={styles.searchContainer}>
-            <Ionicons name="search" size={20} color={colors.textTertiary} style={styles.searchIcon} />
-            <TextInput
-              style={styles.searchInput}
-              value={searchQuery}
-              onChangeText={handleSearch}
-              placeholder="Type name or search username..."
-              placeholderTextColor={colors.textTertiary}
-            />
-            {searchQuery.length > 0 && (
-              <TouchableOpacity
-                onPress={() => {
-                  if (searchResults.length === 0) {
-                    addPlayer(activeTeam, { name: searchQuery });
-                  }
-                }}
-                style={styles.addGuestBtn}
-              >
-                <Text style={styles.addGuestText}>Add Guest</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-
-          {searching && <ActivityIndicator color={colors.primary} style={{ marginTop: 10 }} />}
-
-          {searchResults.length > 0 && (
-            <View style={styles.resultsContainer}>
-              {searchResults.map((player) => (
-                <TouchableOpacity
-                  key={player._id}
-                  style={styles.resultItem}
-                  onPress={() => addPlayer(activeTeam, player)}
-                >
-                  <View style={styles.playerAvatar}>
-                    <Text style={styles.avatarText}>{player.displayName?.[0] || '?'}</Text>
-                  </View>
-                  <View>
-                    <Text style={styles.playerName}>{player.displayName}</Text>
-                    <Text style={styles.playerRole}>{player.role || 'Player'}</Text>
-                  </View>
-                  <Ionicons name="add-circle" size={24} color={colors.primary} style={{ marginLeft: 'auto' }} />
-                </TouchableOpacity>
-              ))}
+      <Animated.View style={[styles.body, { opacity: fadeAnim }]}>
+        {step === 1 ? (
+          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionTitle}>Format</Text>
+              <View style={styles.formatRow}>
+                {MATCH_FORMATS.map((f) => {
+                  const active = config.format === f.id;
+                  return (
+                    <TouchableOpacity
+                      key={f.id}
+                      style={[styles.formatPill, active && { backgroundColor: colors.chipActiveBg }]}
+                      onPress={() => setConfig({ ...config, format: f.id, overs: f.overs.toString() })}
+                    >
+                      <Text style={[styles.formatPillText, active && { color: colors.chipActiveText }]}>
+                        {f.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </View>
-          )}
 
-          <View style={styles.playersList}>
-            {teams[activeTeam].players.map((p, index) => (
-              <View key={p._id || p.id || `${p.name}-${index}`} style={styles.playerChip}>
-                <Text style={styles.playerChipText}>{p.displayName || p.name}</Text>
-                {p._id && <Ionicons name="checkmark-circle" size={14} color={colors.success} style={{ marginLeft: 4 }} />}
-                <TouchableOpacity onPress={() => removePlayer(activeTeam, p._id || p.id || p.name)}>
-                  <Ionicons name="close-circle" size={18} color={colors.textTertiary} style={{ marginLeft: 8 }} />
+            <View style={styles.formRow}>
+              <Text style={styles.rowLabel}>Overs</Text>
+              <TextInput
+                style={styles.rowInput}
+                value={config.overs}
+                onChangeText={(v) => setConfig({ ...config, overs: v })}
+                keyboardType="numeric"
+                placeholder="20"
+                placeholderTextColor={colors.textTertiary}
+              />
+            </View>
+
+            <View style={styles.formRow}>
+              <Text style={styles.rowLabel}>Players per team</Text>
+              <TextInput
+                style={styles.rowInput}
+                value={config.maxPlayers}
+                onChangeText={(v) => setConfig({ ...config, maxPlayers: v })}
+                keyboardType="numeric"
+                placeholder="11"
+                placeholderTextColor={colors.textTertiary}
+              />
+            </View>
+
+            <View style={styles.formRow}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={styles.rowLabel}>Public match</Text>
+                <Text style={styles.rowSublabel}>Visible on Home feed, Explore, and Live center</Text>
+              </View>
+              <Switch
+                value={config.isPublic}
+                onValueChange={(v) => setConfig({ ...config, isPublic: v })}
+                trackColor={{ false: colors.chipBg, true: colors.primary }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            <View style={styles.ctaWrap}>
+              <TouchableOpacity style={styles.primaryBtn} onPress={nextStep} activeOpacity={0.85}>
+                <Text style={styles.primaryBtnText}>Next: Team Setup</Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        ) : (
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={{ flex: 1 }}
+            keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
+          >
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.scrollContent}
+            >
+              {/* Instagram sub-tabs for Team A / Team B */}
+              <View style={styles.teamTabsRow}>
+                {['teamA', 'teamB'].map((key) => {
+                  const active = activeTeam === key;
+                  const label = teams[key].name || (key === 'teamA' ? 'Team A' : 'Team B');
+                  return (
+                    <TouchableOpacity
+                      key={key}
+                      style={[styles.teamTab, active && styles.teamTabActive]}
+                      onPress={() => setActiveTeam(key)}
+                    >
+                      <Text style={[styles.teamTabText, active && styles.teamTabTextActive]} numberOfLines={1}>
+                        {label} ({teams[key].players.length})
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={styles.formRow}>
+                <Text style={styles.rowLabel}>Team name</Text>
+                <TextInput
+                  style={styles.rowInput}
+                  value={teams[activeTeam].name}
+                  onChangeText={(v) =>
+                    setTeams({ ...teams, [activeTeam]: { ...teams[activeTeam], name: v } })
+                  }
+                  placeholder="Enter team name"
+                  placeholderTextColor={colors.textTertiary}
+                />
+              </View>
+
+              {/* Player Search Bar */}
+              <View style={styles.searchSection}>
+                <Text style={styles.sectionTitle}>Add players</Text>
+                <View style={styles.searchBar}>
+                  <Ionicons name="search" size={18} color={colors.textSecondary} />
+                  <TextInput
+                    style={styles.searchInput}
+                    value={searchQuery}
+                    onChangeText={handleSearch}
+                    placeholder="Search registered player or type guest name..."
+                    placeholderTextColor={colors.textSecondary}
+                  />
+                  {searchQuery.trim().length > 0 && (
+                    <TouchableOpacity style={styles.addGuestBtn} onPress={handleAddGuest}>
+                      <Text style={styles.addGuestText}>Add Guest</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+                {searching && <ActivityIndicator size="small" color={colors.primary} style={{ marginTop: 10 }} />}
+              </View>
+
+              {/* Registered Search Results */}
+              {searchResults.length > 0 && (
+                <View style={styles.resultsList}>
+                  {searchResults.map((player) => (
+                    <TouchableOpacity
+                      key={player._id}
+                      style={styles.resultRow}
+                      onPress={() => addPlayer(activeTeam, player)}
+                    >
+                      <Avatar uri={player.userId?.avatar} name={player.displayName} size={38} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.resultName}>{player.displayName}</Text>
+                        <Text style={styles.resultMeta}>{player.role || 'Player'}</Text>
+                      </View>
+                      <Ionicons name="add-circle" size={24} color={colors.primary} />
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+
+              {/* Current Roster List */}
+              <View style={styles.rosterSection}>
+                <Text style={styles.rosterHeading}>
+                  Selected Squad ({teams[activeTeam].players.length}/{config.maxPlayers})
+                </Text>
+                {teams[activeTeam].players.length === 0 ? (
+                  <Text style={styles.rosterEmpty}>
+                    Add at least {Number(config.maxPlayers) === 1 ? '1 player' : '2 players'} to this team.
+                  </Text>
+                ) : (
+                  teams[activeTeam].players.map((p, index) => (
+                    <View key={p._id || p.id || `${p.name}-${index}`} style={styles.rosterRow}>
+                      <Avatar uri={p.userId?.avatar} name={p.displayName || p.name} size={34} />
+                      <Text style={styles.rosterName}>{p.displayName || p.name}</Text>
+                      {p._id ? (
+                        <Ionicons name="checkmark-circle" size={16} color={colors.primary} />
+                      ) : (
+                        <Text style={styles.guestTag}>Guest</Text>
+                      )}
+                      <TouchableOpacity
+                        onPress={() => removePlayer(activeTeam, p._id || p.id || p.name)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons name="close" size={20} color={colors.textSecondary} />
+                      </TouchableOpacity>
+                    </View>
+                  ))
+                )}
+              </View>
+
+              <View style={styles.ctaWrap}>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, loading && { opacity: 0.6 }]}
+                  onPress={createMatch}
+                  disabled={loading}
+                  activeOpacity={0.85}
+                >
+                  {loading ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Create Match & Go to Toss</Text>
+                  )}
                 </TouchableOpacity>
               </View>
-            ))}
-          </View>
-        </View>
-
-        <View style={styles.footerBtns}>
-          <Button
-            title="Back"
-            onPress={prevStep}
-            variant="secondary"
-            style={{ flex: 1, marginRight: spacing[2] }}
-          />
-          <Button
-            title={loading ? "Creating..." : "Create Match"}
-            onPress={createMatch}
-            variant="primary"
-            disabled={loading}
-            style={{ flex: 2, marginLeft: spacing[2] }}
-          />
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
-  );
-
-  return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-      <StatusBar
-        barStyle={colors.statusBar === 'dark' ? 'dark-content' : 'light-content'}
-        backgroundColor="transparent"
-        translucent
-      />
-      <Header title="Match Creation" showNotification />
-      <Animated.View style={[styles.container, { opacity: fadeAnim }]}>
-        {step === 1 ? renderStep1() : renderStep2()}
+            </ScrollView>
+          </KeyboardAvoidingView>
+        )}
       </Animated.View>
-    </SafeAreaView>
+    </View>
   );
 }
 
-function createStyles(colors, spacing, borderRadius, isDark) {
+function createStyles(colors) {
   return StyleSheet.create({
-    safeArea: {
+    screen: {
       flex: 1,
       backgroundColor: colors.background,
     },
-    container: {
-      flex: 1,
-    },
-    stepContainer: {
-      padding: spacing[6],
-    },
-    stepTitle: {
-      fontSize: 24,
-      fontWeight: '800',
+    headerCancelText: {
+      fontSize: 15,
       color: colors.textPrimary,
-      marginBottom: spacing[6],
-      letterSpacing: -0.5,
+      fontWeight: '400',
     },
-    label: {
-      fontSize: 14,
+    headerActionText: {
+      fontSize: 15,
+      color: colors.primary,
       fontWeight: '700',
-      color: colors.textSecondary,
-      marginBottom: spacing[2],
-      textTransform: 'uppercase',
-      letterSpacing: 1,
     },
-    input: {
-      backgroundColor: colors.surface,
-      borderRadius: borderRadius.lg,
-      padding: spacing[4],
-      color: colors.textPrimary,
-      borderWidth: 1,
-      borderColor: colors.divider,
-      fontSize: 16,
+    stepBarTrack: {
+      height: 2,
+      backgroundColor: colors.chipBg,
+      width: '100%',
     },
-    row: {
-      flexDirection: 'row',
-      marginBottom: spacing[4],
-    },
-    formatGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: spacing[2],
-      marginBottom: spacing[6],
-    },
-    formatBtn: {
-      flex: 1,
-      minWidth: '45%',
-      backgroundColor: colors.surface,
-      paddingVertical: spacing[3],
-      borderRadius: borderRadius.lg,
-      borderWidth: 1,
-      borderColor: colors.divider,
-      alignItems: 'center',
-    },
-    formatBtnActive: {
+    stepBarFill: {
+      height: 2,
       backgroundColor: colors.primary,
-      borderColor: colors.primary,
     },
-    formatBtnText: {
-      color: colors.textSecondary,
-      fontWeight: '700',
+    body: {
+      flex: 1,
     },
-    formatBtnTextActive: {
-      color: colors.textOnPrimary,
+    scrollContent: {
+      paddingBottom: 40,
     },
-    switchRow: {
+    sectionBlock: {
+      paddingHorizontal: 16,
+      paddingVertical: 16,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
+    },
+    sectionTitle: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: colors.textPrimary,
+      marginBottom: 10,
+    },
+    formatRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    formatPill: {
+      flex: 1,
+      height: 36,
+      borderRadius: 8,
+      backgroundColor: colors.chipBg,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    formatPillText: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: colors.chipText,
+    },
+    formRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      backgroundColor: colors.surface,
-      padding: spacing[4],
-      borderRadius: borderRadius.lg,
-      marginTop: spacing[2],
+      paddingHorizontal: 16,
+      minHeight: 54,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
     },
-    switchLabel: {
-      fontSize: 16,
-      fontWeight: '700',
+    rowLabel: {
+      fontSize: 14.5,
+      fontWeight: '500',
       color: colors.textPrimary,
     },
-    switchSublabel: {
+    rowSublabel: {
       fontSize: 12,
       color: colors.textSecondary,
+      marginTop: 2,
     },
-
-    // Team Setup
-    teamTabs: {
+    rowInput: {
+      minWidth: 110,
+      textAlign: 'right',
+      fontSize: 14.5,
+      fontWeight: '600',
+      color: colors.textPrimary,
+      paddingVertical: 8,
+    },
+    ctaWrap: {
+      paddingHorizontal: 16,
+      paddingTop: 24,
+    },
+    primaryBtn: {
+      height: 44,
+      borderRadius: 8,
+      backgroundColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    primaryBtnText: {
+      color: '#FFFFFF',
+      fontSize: 14.5,
+      fontWeight: '600',
+    },
+    teamTabsRow: {
       flexDirection: 'row',
-      marginBottom: spacing[4],
-      backgroundColor: colors.surfaceVariant,
-      borderRadius: borderRadius.xl,
-      padding: spacing[1],
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
     },
     teamTab: {
       flex: 1,
-      paddingVertical: spacing[3],
+      height: 44,
       alignItems: 'center',
-      borderRadius: borderRadius.lg,
+      justifyContent: 'center',
+      borderBottomWidth: 1.5,
+      borderBottomColor: 'transparent',
     },
     teamTabActive: {
-      backgroundColor: colors.surface,
-      elevation: 4,
-      shadowColor: colors.shadowColor,
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: isDark ? 0.3 : 0.1,
-      shadowRadius: 6,
+      borderBottomColor: colors.textPrimary,
     },
     teamTabText: {
       fontSize: 14,
-      fontWeight: '600',
+      fontWeight: '500',
       color: colors.textSecondary,
     },
     teamTabTextActive: {
-      color: colors.primary,
-      fontWeight: '800',
+      color: colors.textPrimary,
+      fontWeight: '700',
     },
-    teamSection: {
-      backgroundColor: colors.surface,
-      padding: spacing[4],
-      borderRadius: borderRadius.xl,
-      marginBottom: spacing[6],
-      borderWidth: 1,
-      borderColor: colors.divider,
+    searchSection: {
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
     },
-    searchContainer: {
+    searchBar: {
+      height: 38,
+      borderRadius: 10,
+      backgroundColor: colors.chipBg,
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: colors.background,
-      borderRadius: borderRadius.lg,
-      borderWidth: 1,
-      borderColor: colors.divider,
-      paddingHorizontal: spacing[3],
-    },
-    searchIcon: {
-      marginRight: spacing[2],
+      paddingHorizontal: 10,
+      gap: 8,
     },
     searchInput: {
       flex: 1,
-      paddingVertical: spacing[3],
+      fontSize: 14,
       color: colors.textPrimary,
-      fontSize: 15,
+      paddingVertical: 0,
     },
     addGuestBtn: {
       backgroundColor: colors.primary,
-      paddingHorizontal: spacing[3],
-      paddingVertical: spacing[2],
-      borderRadius: borderRadius.md,
-    },
-    addGuestText: {
-      color: colors.textOnPrimary,
-      fontSize: 12,
-      fontWeight: '800',
-    },
-    resultsContainer: {
-      backgroundColor: colors.surface,
-      borderRadius: borderRadius.lg,
-      marginTop: spacing[2],
-      borderWidth: 1,
-      borderColor: colors.divider,
-      maxHeight: 200,
-      overflow: 'hidden',
-    },
-    resultItem: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      padding: spacing[3],
-      borderBottomWidth: 1,
-      borderBottomColor: colors.divider,
-    },
-    playerAvatar: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      backgroundColor: colors.primary + '20',
+      paddingHorizontal: 10,
+      height: 26,
+      borderRadius: 6,
       alignItems: 'center',
       justifyContent: 'center',
-      marginRight: spacing[3],
     },
-    avatarText: {
-      color: colors.primary,
-      fontWeight: '800',
-      fontSize: 16,
-    },
-    playerName: {
-      fontSize: 15,
-      fontWeight: '700',
-      color: colors.textPrimary,
-    },
-    playerRole: {
+    addGuestText: {
+      color: '#FFFFFF',
       fontSize: 12,
-      color: colors.textSecondary,
+      fontWeight: '600',
     },
-    playersList: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: spacing[2],
-      marginTop: spacing[4],
+    resultsList: {
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
     },
-    playerChip: {
+    resultRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: colors.background,
-      paddingHorizontal: spacing[3],
-      paddingVertical: spacing[2],
-      borderRadius: borderRadius.full,
-      borderWidth: 1,
-      borderColor: colors.divider,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      gap: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
     },
-    playerChipText: {
-      fontSize: 13,
+    resultName: {
+      fontSize: 14,
       fontWeight: '600',
       color: colors.textPrimary,
     },
-    footerBtns: {
+    resultMeta: {
+      fontSize: 12,
+      color: colors.textSecondary,
+    },
+    rosterSection: {
+      paddingHorizontal: 16,
+      paddingTop: 14,
+    },
+    rosterHeading: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: colors.textSecondary,
+      marginBottom: 10,
+    },
+    rosterEmpty: {
+      fontSize: 13.5,
+      color: colors.textTertiary,
+      paddingVertical: 12,
+    },
+    rosterRow: {
       flexDirection: 'row',
-      marginTop: spacing[4],
-      marginBottom: spacing[12],
+      alignItems: 'center',
+      paddingVertical: 8,
+      gap: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
+    },
+    rosterName: {
+      flex: 1,
+      fontSize: 14,
+      fontWeight: '500',
+      color: colors.textPrimary,
+    },
+    guestTag: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      backgroundColor: colors.chipBg,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: 6,
     },
   });
 }

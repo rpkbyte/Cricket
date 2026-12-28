@@ -38,12 +38,17 @@ const matchSchema = new mongoose.Schema(
     toss: {
       winner: { type: String }, // Id or name of the winning team
       decision: { type: String, enum: ['bat', 'bowl'] },
+      meta: { type: mongoose.Schema.Types.Mixed, default: {} },
     },
     current: {
       strikerId: { type: String },
       nonStrikerId: { type: String },
       bowlerId: { type: String },
       freeHit: { type: Boolean, default: false },
+    },
+    currentOver: {
+      type: [String],
+      default: [],
     },
     score: {
       runs: { type: Number, default: 0 },
@@ -73,6 +78,7 @@ const matchSchema = new mongoose.Schema(
         over: { type: Number, required: true },
         ball: { type: Number, required: true }, // 0-5
         strikerId: { type: String, required: true },
+        nonStrikerId: { type: String, default: null },
         bowlerId: { type: String, required: true },
         runs: { type: Number, default: 0 },
         extra: { type: String, enum: ['wide', 'noBall', 'bye', 'legBye', null], default: null },
@@ -80,8 +86,10 @@ const matchSchema = new mongoose.Schema(
         wicket: { type: Boolean, default: false },
         wicketType: { type: String, enum: ['bowled', 'caught', 'lbw', 'runOut', 'stumped', 'hitWicket', 'retired', null], default: null },
         fielderId: { type: String }, // Id or name of the fielder involved
+        outPlayerId: { type: String, default: null },
         ts: { type: Number, default: Date.now },
         innings: { type: Number, default: 1 },
+        eventId: { type: Number },
       },
     ],
     format: {

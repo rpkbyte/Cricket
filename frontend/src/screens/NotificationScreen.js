@@ -1,42 +1,52 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  FlatList,
+  SectionList,
   TouchableOpacity,
   ActivityIndicator,
   Alert,
   RefreshControl,
+  StatusBar,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useDispatch, useSelector } from 'react-redux';
 import { useTheme } from '~/hooks/useTheme';
 import Header from '~/components/Header';
-import { fetchNotificationsThunk, markNotificationReadThunk, handleNotificationActionThunk } from '~/store/notificationSlice';
+import Avatar from '~/components/Avatar';
+import { SCREENS } from '~/constants';
+import { formatRelativeTime } from '~/utils/helpers';
+import {
+  fetchNotificationsThunk,
+  markNotificationReadThunk,
+  handleNotificationActionThunk,
+} from '~/store/notificationSlice';
 
+/**
+ * NotificationScreen — Modern Instagram Activity screen
+ * Grouped into Today / This Week / Earlier flat edge-to-edge rows with inline action pills.
+ */
 function NotificationScreen({ navigation }) {
-  const { colors, spacing, borderRadius, isDark } = useTheme();
+  const { colors, isDark } = useTheme();
   const dispatch = useDispatch();
   const { notifications, isLoading } = useSelector((state) => state.notifications);
   const [refreshing, setRefreshing] = useState(false);
 
-  const styles = createStyles(colors, spacing, borderRadius, isDark);
+  const styles = useMemo(() => createStyles(colors), [colors]);
 
   useEffect(() => {
     dispatch(fetchNotificationsThunk());
   }, [dispatch]);
 
-  // Mark all as read when entering
   useEffect(() => {
-    const unreadIds = notifications.filter(n => !n.read).map(n => n._id);
+    const unreadIds = notifications.filter((n) => !n.read).map((n) => n._id);
     if (unreadIds.length > 0) {
-      unreadIds.forEach(id => {
+      unreadIds.forEach((id) => {
         dispatch(markNotificationReadThunk(id));
       });
     }
-  }, [notifications.length]);
+  }, [notifications.length, dispatch]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -47,194 +57,309 @@ function NotificationScreen({ navigation }) {
   const onAction = async (id, action) => {
     const resultAction = await dispatch(handleNotificationActionThunk({ id, action }));
     if (handleNotificationActionThunk.fulfilled.match(resultAction)) {
-      Alert.alert('Success', `Invitation ${action}`);
+      Alert.alert('Updated', `Request ${action}.`);
     } else {
       Alert.alert('Error', resultAction.payload || 'Action failed');
     }
   };
 
-  const renderNotification = ({ item }) => {
-    const isActionable = (item.type === 'player_invite' || item.type === 'scorer_request') && item.status === 'pending';
-    const isResponse = item.type === 'invite_response' || item.type === 'scorer_response';
-    
+  const sections = useMemo(() => {
+    const now = Date.now();
+    const oneDayMs = 24 * 60 * 60 * 1000;
+    const sevenDaysMs = 7 * oneDayMs;
+
+    const today = [];
+    const thisWeek = [];
+    const earlier = [];
+
+    notifications.forEach((n) => {
+      const age = now - new Date(n.createdAt).getTime();
+      if (age <= oneDayMs) {
+        today.push(n);
+      } else if (age <= sevenDaysMs) {
+        thisWeek.push(n);
+      } else {
+        earlier.push(n);
+      }
+    });
+
+    const result = [];
+    if (today.length > 0) result.push({ title: 'Today', data: today });
+    if (thisWeek.length > 0) result.push({ title: 'This Week', data: thisWeek });
+    if (earlier.length > 0) result.push({ title: 'Earlier', data: earlier });
+    return result;
+  }, [notifications]);
+
+  const getIconForType = (type) => {
+    switch (type) {
+      case 'match_like':
+        return { name: 'heart', color: colors.like };
+      case 'match_comment':
+        return { name: 'chatbubble', color: colors.primary };
+      case 'follow':
+        return { name: 'person-add', color: colors.primary };
+      case 'player_invite':
+        return { name: 'mail-unread', color: colors.primary };
+      case 'scorer_request':
+        return { name: 'create', color: colors.primary };
+      default:
+        return { name: 'notifications', color: colors.textPrimary };
+    }
+  };
+
+  const renderItem = ({ item }) => {
+    const isActionable =
+      (item.type === 'player_invite' || item.type === 'scorer_request') && item.status === 'pending';
+    const iconMeta = getIconForType(item.type);
+    const actorAvatar = item.meta?.actorAvatar || null;
+    const actorName = item.meta?.actorName || item.title;
+    const matchCode = item.meta?.matchId;
+
+    const handleRowPress = () => {
+      if (matchCode && typeof matchCode === 'string') {
+        navigation.navigate(SCREENS.LIVE_MATCH, { matchId: matchCode });
+      } else if (item.type === 'follow' && item.meta?.actorId) {
+        navigation.navigate(SCREENS.USER_PROFILE, {
+          userId: item.meta.actorId,
+          name: item.meta.actorName,
+          avatar: item.meta.actorAvatar,
+        });
+      }
+    };
+
     return (
-      <View style={[styles.card, !item.read && styles.unreadCard]}>
-        <View style={styles.iconContainer}>
-          <Ionicons
-            name={item.type === 'player_invite' ? 'mail' : isResponse ? 'chatbubble-ellipses' : 'notifications'}
-            size={24}
-            color={colors.primary}
-          />
-        </View>
-        <View style={styles.content}>
-          <View style={styles.headerRow}>
-            <Text style={styles.title}>{item.title}</Text>
-            {!item.read && <View style={styles.unreadDot} />}
+      <TouchableOpacity
+        style={styles.row}
+        activeOpacity={0.75}
+        onPress={handleRowPress}
+        disabled={!matchCode && !(item.type === 'follow' && item.meta?.actorId)}
+      >
+        {/* Left Avatar / Activity Icon */}
+        {actorAvatar ? (
+          <Avatar uri={actorAvatar} name={actorName} size={44} />
+        ) : (
+          <View style={styles.iconCircle}>
+            <Ionicons name={iconMeta.name} size={20} color={iconMeta.color} />
           </View>
-          <Text style={styles.message}>{item.message}</Text>
-          
+        )}
+
+        {/* Middle Message + Time */}
+        <View style={styles.rowBody}>
+          <Text style={styles.rowText}>
+            <Text style={styles.rowTitle}>{item.title} </Text>
+            {item.message}{' '}
+            <Text style={styles.rowTime}>{formatRelativeTime(item.createdAt)}</Text>
+          </Text>
+
           {item.status !== 'none' && item.status !== 'pending' && (
-             <Text style={[styles.statusText, { color: item.status === 'accepted' ? colors.success : colors.error }]}>
-               Status: {item.status.toUpperCase()}
-             </Text>
-          )}
-
-          <Text style={styles.time}>{new Date(item.createdAt).toLocaleString()}</Text>
-
-          {isActionable && (
-            <View style={styles.actions}>
-              <TouchableOpacity
-                style={[styles.actionBtn, styles.acceptBtn]}
-                onPress={() => onAction(item._id, 'accepted')}
-              >
-                <Text style={styles.acceptText}>Accept</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.actionBtn, styles.rejectBtn]}
-                onPress={() => onAction(item._id, 'rejected')}
-              >
-                <Text style={styles.rejectText}>Reject</Text>
-              </TouchableOpacity>
-            </View>
+            <Text
+              style={[
+                styles.statusBadge,
+                { color: item.status === 'accepted' ? colors.success : colors.danger },
+              ]}
+            >
+              {item.status === 'accepted' ? 'Accepted' : 'Declined'}
+            </Text>
           )}
         </View>
-      </View>
+
+        {/* Right Inline Action Pills */}
+        {isActionable ? (
+          <View style={styles.actionsRight}>
+            <TouchableOpacity
+              style={[styles.pillActionBtn, { backgroundColor: colors.primary }]}
+              onPress={() => onAction(item._id, 'accepted')}
+            >
+              <Text style={styles.acceptText}>Accept</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.pillActionBtn, { backgroundColor: colors.chipBg }]}
+              onPress={() => onAction(item._id, 'rejected')}
+            >
+              <Text style={[styles.declineText, { color: colors.textPrimary }]}>Decline</Text>
+            </TouchableOpacity>
+          </View>
+        ) : matchCode ? (
+          <View style={styles.matchThumb}>
+            <Text style={styles.matchThumbText}>MATCH</Text>
+          </View>
+        ) : null}
+      </TouchableOpacity>
     );
   };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-      <Header title="Notifications" />
-      <View style={styles.container}>
-        {isLoading && !refreshing ? (
-          <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 20 }} />
-        ) : (
-          <FlatList
-            data={notifications}
-            renderItem={renderNotification}
-            keyExtractor={(item) => item._id}
-            contentContainerStyle={styles.list}
-            refreshControl={
-              <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
-            }
-            ListEmptyComponent={
-              <View style={styles.empty}>
-                <Ionicons name="notifications-off-outline" size={60} color={colors.textTertiary} />
-                <Text style={styles.emptyText}>No notifications yet</Text>
+    <View style={styles.screen}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
+      <Header title="Notifications" showBack alignLeft titleStyle={styles.headerTitle} />
+
+      {isLoading && !refreshing && notifications.length === 0 ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="small" color={colors.textSecondary} />
+        </View>
+      ) : (
+        <SectionList
+          sections={sections}
+          keyExtractor={(item) => item._id}
+          renderItem={renderItem}
+          renderSectionHeader={({ section: { title } }) => (
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>{title}</Text>
+            </View>
+          )}
+          stickySectionHeadersEnabled={false}
+          contentContainerStyle={styles.listContent}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.textSecondary} />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyBox}>
+              <View style={styles.emptyIconRing}>
+                <Ionicons name="heart-outline" size={32} color={colors.textPrimary} />
               </View>
-            }
-          />
-        )}
-      </View>
-    </SafeAreaView>
+              <Text style={styles.emptyTitle}>Activity on your matches</Text>
+              <Text style={styles.emptySub}>
+                When players invite you, request scoring access, like, comment, or follow you, it appears here.
+              </Text>
+            </View>
+          }
+        />
+      )}
+    </View>
   );
 }
 
-function createStyles(colors, spacing, borderRadius, isDark) {
+function createStyles(colors) {
   return StyleSheet.create({
-    safeArea: {
+    screen: {
       flex: 1,
       backgroundColor: colors.background,
     },
-    container: {
+    headerTitle: {
+      fontSize: 20,
+      fontWeight: '700',
+    },
+    centerBox: {
       flex: 1,
-    },
-    list: {
-      padding: spacing[4],
-    },
-    card: {
-      flexDirection: 'row',
-      backgroundColor: colors.surface,
-      borderRadius: borderRadius.lg,
-      padding: spacing[4],
-      marginBottom: spacing[3],
-      borderWidth: 1,
-      borderColor: colors.divider,
-    },
-    unreadCard: {
-      borderColor: colors.primary,
-      backgroundColor: colors.primary + '05',
-    },
-    iconContainer: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      backgroundColor: colors.primary + '15',
       alignItems: 'center',
       justifyContent: 'center',
-      marginRight: spacing[3],
     },
-    content: {
-      flex: 1,
+    listContent: {
+      paddingBottom: 32,
+      flexGrow: 1,
     },
-    headerRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 2,
+    sectionHeader: {
+      paddingHorizontal: 16,
+      paddingTop: 16,
+      paddingBottom: 8,
     },
-    unreadDot: {
-      width: 8,
-      height: 8,
-      borderRadius: 4,
-      backgroundColor: colors.primary,
-    },
-    title: {
-      fontSize: 16,
+    sectionTitle: {
+      fontSize: 15,
       fontWeight: '700',
       color: colors.textPrimary,
     },
-    message: {
-      fontSize: 14,
-      color: colors.textSecondary,
-      marginBottom: 4,
-    },
-    statusText: {
-      fontSize: 12,
-      fontWeight: '700',
-      marginBottom: 4,
-    },
-    time: {
-      fontSize: 12,
-      color: colors.textTertiary,
-    },
-    actions: {
+    row: {
       flexDirection: 'row',
-      marginTop: spacing[3],
-      gap: spacing[2],
-    },
-    actionBtn: {
-      flex: 1,
-      paddingVertical: spacing[2],
-      borderRadius: borderRadius.md,
       alignItems: 'center',
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      gap: 12,
     },
-    acceptBtn: {
-      backgroundColor: colors.primary,
-    },
-    rejectBtn: {
-      borderWidth: 1,
-      borderColor: colors.divider,
-    },
-    acceptText: {
-      color: colors.textOnPrimary,
-      fontWeight: '700',
-      fontSize: 13,
-    },
-    rejectText: {
-      color: colors.textSecondary,
-      fontWeight: '700',
-      fontSize: 13,
-    },
-    empty: {
+    iconCircle: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.hairline,
       alignItems: 'center',
       justifyContent: 'center',
-      marginTop: 100,
     },
-    emptyText: {
-      marginTop: spacing[4],
-      fontSize: 16,
-      color: colors.textTertiary,
+    rowBody: {
+      flex: 1,
+      gap: 2,
+    },
+    rowText: {
+      fontSize: 13.5,
+      lineHeight: 18,
+      color: colors.textPrimary,
+    },
+    rowTitle: {
+      fontWeight: '600',
+      color: colors.textPrimary,
+    },
+    rowTime: {
+      color: colors.textSecondary,
+      fontSize: 12.5,
+    },
+    statusBadge: {
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    actionsRight: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    pillActionBtn: {
+      height: 30,
+      paddingHorizontal: 12,
+      borderRadius: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    acceptText: {
+      color: '#FFFFFF',
+      fontSize: 12.5,
+      fontWeight: '600',
+    },
+    declineText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+    },
+    matchThumb: {
+      width: 42,
+      height: 42,
+      borderRadius: 4,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    matchThumbText: {
+      fontSize: 9,
+      fontWeight: '700',
+      color: colors.textSecondary,
+    },
+    emptyBox: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 36,
+      paddingTop: 100,
+      gap: 8,
+    },
+    emptyIconRing: {
+      width: 68,
+      height: 68,
+      borderRadius: 34,
+      borderWidth: 1.5,
+      borderColor: colors.textPrimary,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 6,
+    },
+    emptyTitle: {
+      fontSize: 17,
+      fontWeight: '700',
+      color: colors.textPrimary,
+    },
+    emptySub: {
+      fontSize: 13.5,
+      color: colors.textSecondary,
+      textAlign: 'center',
+      lineHeight: 19,
     },
   });
 }

@@ -1,33 +1,33 @@
 /**
  * Spacing scale — based on 4pt grid system
- * Use these values for margin, padding, gap, border radius, etc.
+ * Clean Instagram proportions (tight hairline gaps, 8px buttons, 0px edge-to-edge feed)
  */
 const spacing = {
   0: 0,
-  1: 4,    // 4px
-  2: 8,    // 8px
-  3: 12,   // 12px
-  4: 16,   // 16px
-  5: 20,   // 20px
-  6: 24,   // 24px
-  7: 28,   // 28px
-  8: 32,   // 32px
-  10: 40,  // 40px
-  12: 48,  // 48px
-  14: 56,  // 56px
-  16: 64,  // 64px
-  20: 80,  // 80px
-  24: 96,  // 96px
+  1: 4,
+  2: 8,
+  3: 12,
+  4: 16,
+  5: 20,
+  6: 24,
+  7: 28,
+  8: 32,
+  10: 40,
+  12: 48,
+  14: 56,
+  16: 64,
+  20: 80,
+  24: 96,
 };
 
 export const borderRadius = {
   none: 0,
-  sm: 4,
+  xs: 4,
+  sm: 6,
   md: 8,
-  lg: 12,
-  xl: 16,
-  '2xl': 20,
-  '3xl': 24,
+  lg: 10,
+  xl: 12,
+  '2xl': 16,
   full: 9999,
 };
 

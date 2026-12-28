@@ -7,29 +7,28 @@ import BottomTabs from './BottomTabs';
 import NotificationScreen from '~/screens/NotificationScreen';
 import TossScreen from '~/screens/TossScreen';
 import LiveMatchScreen from '~/screens/LiveMatchScreen';
+import UserProfileScreen from '~/screens/UserProfileScreen';
 import { navigationRef } from './navigationRef';
 
 const Stack = createStackNavigator();
 
 /**
  * AppNavigator — Root navigation stack
- * All headers are hidden; each screen manages its own Header component
- * for full theme and layout control.
  */
 function AppNavigator() {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
 
   return (
     <NavigationContainer
       ref={navigationRef}
       theme={{
-        dark: colors.statusBar === 'light',
+        dark: isDark,
         colors: {
           primary: colors.primary,
           background: colors.background,
           card: colors.surface,
           text: colors.textPrimary,
-          border: colors.border,
+          border: colors.hairline,
           notification: colors.danger,
         },
       }}
@@ -39,44 +38,13 @@ function AppNavigator() {
         screenOptions={{
           headerShown: false,
           cardStyle: { backgroundColor: colors.background },
-          cardStyleInterpolator: ({ current, layouts }) => ({
-            cardStyle: {
-              transform: [
-                {
-                  translateX: current.progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [layouts.screen.width, 0],
-                  }),
-                },
-              ],
-            },
-          }),
         }}
       >
         <Stack.Screen name={SCREENS.MAIN_TABS} component={BottomTabs} />
-        <Stack.Screen 
-          name={SCREENS.NOTIFICATIONS} 
-          component={NotificationScreen}
-          options={{
-            headerShown: false,
-            // Slide up animation for notifications
-            gestureDirection: 'vertical',
-            cardStyleInterpolator: ({ current, layouts }) => ({
-              cardStyle: {
-                transform: [
-                  {
-                    translateY: current.progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [layouts.screen.height, 0],
-                    }),
-                  },
-                ],
-              },
-            }),
-          }}
-        />
+        <Stack.Screen name={SCREENS.NOTIFICATIONS} component={NotificationScreen} />
         <Stack.Screen name={SCREENS.TOSS} component={TossScreen} />
         <Stack.Screen name={SCREENS.LIVE_MATCH} component={LiveMatchScreen} />
+        <Stack.Screen name={SCREENS.USER_PROFILE} component={UserProfileScreen} />
       </Stack.Navigator>
     </NavigationContainer>
   );

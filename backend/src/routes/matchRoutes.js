@@ -18,7 +18,9 @@ const {
   takeBreak,
 } = require('../controllers/matchController');
 
-const { protect } = require('../middleware/auth');
+const socialController = require('../controllers/socialController');
+
+const { protect, optionalProtect } = require('../middleware/auth');
 const { canScoreMatch, isMatchCreator } = require('../middleware/matchMiddleware');
 
 const router = express.Router();
@@ -26,9 +28,10 @@ const router = express.Router();
 // Health check
 router.get('/health', checkHealth);
 
-// Match retrieval (Public)
-router.get('/public', getPublicMatches);
-router.get('/:matchId', getMatchById);
+// Match retrieval (Public, optional auth for roles / social / private access checks)
+router.get('/public', optionalProtect, getPublicMatches);
+router.get('/:matchId/comments', optionalProtect, socialController.getComments);
+router.get('/:matchId', optionalProtect, getMatchById);
 
 // Protected routes
 router.use(protect);
@@ -37,6 +40,12 @@ router.use(protect);
 router.post('/create', createMatch);
 router.patch('/:matchId/start', canScoreMatch, startMatch);
 router.post('/:matchId/ball', canScoreMatch, addBall);
+
+// Social actions
+router.post('/:matchId/like', socialController.toggleLike);
+router.post('/:matchId/bookmark', socialController.toggleBookmark);
+router.post('/:matchId/comments', socialController.addComment);
+router.delete('/:matchId/comments/:commentId', socialController.deleteComment);
 
 // New Match Flows
 router.post('/:id/invite-player', invitePlayer);

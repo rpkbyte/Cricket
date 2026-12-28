@@ -1,44 +1,36 @@
 import React from 'react';
-import { View, StyleSheet, Platform } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { useTheme } from '~/hooks/useTheme';
 
 /**
- * Card — Glassmorphic themed container with neon glow
- *
- * @param {React.ReactNode} children  - Card content
- * @param {boolean}         elevated  - Add shadow/elevation (default: true)
- * @param {'sm'|'md'|'lg'}  padding   - Inner padding size
- * @param {object}          style     - Additional container overrides
+ * Card — Flat surface container with 0.5px hairline border (zero shadow/glassmorphism).
  */
-function Card({ children, elevated = true, padding = 'md', style }) {
-  const { colors, spacing, borderRadius, isDark } = useTheme();
-  const styles = createStyles(colors, spacing, borderRadius, isDark);
+function Card({ children, elevated = false, padding = 'md', bordered = true, style }) {
+  const { colors, spacing, borderRadius } = useTheme();
+  const styles = React.useMemo(
+    () => createStyles(colors, spacing, borderRadius, elevated, bordered),
+    [colors, spacing, borderRadius, elevated, bordered]
+  );
 
   return (
-    <View
-      style={[
-        styles.base,
-        styles[`padding_${padding}`],
-        elevated && styles.elevated,
-        style,
-      ]}
-    >
+    <View style={[styles.base, styles[`padding_${padding}`], style]}>
       {children}
     </View>
   );
 }
 
-function createStyles(colors, spacing, borderRadius, isDark) {
+function createStyles(colors, spacing, borderRadius, elevated, bordered) {
   return StyleSheet.create({
     base: {
-      backgroundColor: colors.glassBg,
+      backgroundColor: elevated ? colors.surfaceElevated : colors.surface,
       borderRadius: borderRadius.xl,
-      borderWidth: 1,
-      borderColor: colors.glassBorder,
+      borderWidth: bordered ? StyleSheet.hairlineWidth : 0,
+      borderColor: colors.hairline,
       overflow: 'hidden',
     },
-
-    // ── Padding variants ──────────────────────────────────────────────────────
+    padding_none: {
+      padding: 0,
+    },
     padding_sm: {
       padding: spacing[3],
     },
@@ -46,22 +38,7 @@ function createStyles(colors, spacing, borderRadius, isDark) {
       padding: spacing[4],
     },
     padding_lg: {
-      padding: spacing[6],
-    },
-
-    // ── Shadow — Neon glow ────────────────────────────────────────────────────
-    elevated: {
-      ...Platform.select({
-        ios: {
-          shadowColor: isDark ? colors.primary : colors.shadowColor,
-          shadowOffset: { width: 0, height: isDark ? 0 : 2 },
-          shadowOpacity: isDark ? 0.15 : 0.08,
-          shadowRadius: isDark ? 16 : 8,
-        },
-        android: {
-          elevation: isDark ? 6 : 4,
-        },
-      }),
+      padding: spacing[5],
     },
   });
 }

@@ -69,6 +69,47 @@ function computeMatchState(balls = [], totalOvers = 20, maxPlayers = 11, target 
   };
 }
 
+const VALID_EXTRAS = [null, undefined, 'wide', 'noBall', 'bye', 'legBye'];
+const VALID_WICKET_TYPES = ['bowled', 'caught', 'lbw', 'runOut', 'stumped', 'hitWicket', 'retired'];
+
+/**
+ * Determine batting and bowling teams for the current innings using toss and innings number.
+ *
+ * @param {Object} match - Match document or plain match object
+ * @returns {Object} { battingTeam, bowlingTeam, battingTeamIndex, bowlingTeamIndex }
+ */
+function getInningsTeams(match) {
+  const teams = match?.teams || [];
+  if (teams.length < 2) {
+    return {
+      battingTeam: teams[0] || null,
+      bowlingTeam: teams[1] || null,
+      battingTeamIndex: 0,
+      bowlingTeamIndex: 1,
+    };
+  }
+
+  let firstBattingIndex = 0;
+  if (match.toss && match.toss.winner && match.toss.decision) {
+    const isWinnerBatting = match.toss.decision === 'bat';
+    if (teams[0].name === match.toss.winner) {
+      firstBattingIndex = isWinnerBatting ? 0 : 1;
+    } else if (teams[1].name === match.toss.winner) {
+      firstBattingIndex = isWinnerBatting ? 1 : 0;
+    }
+  }
+
+  const battingTeamIndex = match.innings === 2 ? (firstBattingIndex === 0 ? 1 : 0) : firstBattingIndex;
+  const bowlingTeamIndex = battingTeamIndex === 0 ? 1 : 0;
+
+  return {
+    battingTeam: teams[battingTeamIndex],
+    bowlingTeam: teams[bowlingTeamIndex],
+    battingTeamIndex,
+    bowlingTeamIndex,
+  };
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 /**
@@ -77,6 +118,7 @@ function computeMatchState(balls = [], totalOvers = 20, maxPlayers = 11, target 
 const matchService = {
   // Expose pure engine so controllers/tests can use it directly
   computeMatchState,
+  getInningsTeams,
   /**
    * Process a new ball event
    * @param {Object} match Mongoose Match document
@@ -89,24 +131,58 @@ const matchService = {
       throw new AppError('Match is not live or does not exist', 400);
     }
 
-    const { 
-      runs = 0, 
-      extra = null, 
+    const {
+      runs = 0,
+      extra = null,
       extraRuns = 0,
-      wicket = false, 
+      wicket = false,
       wicketType = null,
       fielderId = null,
       outPlayerId = null,
-      strikerId, 
-      bowlerId 
-    } = ballData;
+      strikerId,
+      bowlerId
+    } = ballData || {};
+
+    if (!Number.isInteger(runs) || runs < 0 || !Number.isInteger(extraRuns) || extraRuns < 0) {
+      throw new AppError('Invalid runs or extraRuns value', 400);
+    }
+
+    if (!VALID_EXTRAS.includes(extra)) {
+      throw new AppError('Invalid extra type', 400);
+    }
+
+    if (!match.current) match.current = {};
+    if (!match.score) match.score = { runs: 0, wickets: 0, overs: 0, balls: 0 };
+    if (!match.balls) match.balls = [];
 
     // Capture IDs before potential modifications
     const currentStrikerId = strikerId || match.current.strikerId;
+    const currentNonStrikerId = match.current.nonStrikerId || null;
     const currentBowlerId = bowlerId || match.current.bowlerId;
 
     if (!currentStrikerId || !currentBowlerId) {
-       throw new AppError('Striker or Bowler ID missing', 400);
+      throw new AppError('Striker or Bowler ID missing', 400);
+    }
+
+    if (wicket) {
+      if (wicketType !== null && wicketType !== undefined && !VALID_WICKET_TYPES.includes(wicketType)) {
+        throw new AppError('Invalid wicket type', 400);
+      }
+
+      if (match.current.freeHit && !['runOut', 'retired'].includes(wicketType)) {
+        throw new AppError('Batter cannot be out ' + (wicketType || 'that way') + ' on a Free Hit', 400);
+      }
+
+      if (extra === 'wide' && !['stumped', 'runOut', 'hitWicket', 'retired'].includes(wicketType)) {
+        throw new AppError('Batter cannot be out ' + (wicketType || 'that way') + ' on a Wide', 400);
+      }
+
+      // Cricket Rule: On a No-Ball, a batter can only be out Run Out, Retired, or Obstructing the Field.
+      // We block standard bowler wickets (Caught, Bowled, etc.) on No-Balls.
+      const isBowlerWicket = ['bowled', 'caught', 'lbw', 'stumped', 'hitWicket'].includes(wicketType);
+      if (extra === 'noBall' && isBowlerWicket) {
+        throw new AppError('Batter cannot be out ' + wicketType + ' on a No-Ball', 400);
+      }
     }
 
     const isLegalDelivery = extra !== 'wide' && extra !== 'noBall';
@@ -126,25 +202,24 @@ const matchService = {
     }
 
     // 3. Handle wicket
+    const recordedOutPlayerId = wicket ? (outPlayerId || currentStrikerId) : null;
     if (wicket) {
-      // Cricket Rule: On a No-Ball, a batter can only be out Run Out, Retired, or Obstructing the Field.
-      // We block standard bowler wickets (Caught, Bowled, etc.) on No-Balls.
-      const isBowlerWicket = ['bowled', 'caught', 'lbw', 'stumped', 'hitWicket'].includes(wicketType);
-      if (extra === 'noBall' && isBowlerWicket) {
-        throw new AppError('Batter cannot be out ' + wicketType + ' on a No-Ball', 400);
-      }
-
       match.score.wickets += 1;
       // Striker is out unless a specific outPlayerId is provided (e.g. non-striker run out)
-      const playerOutId = outPlayerId || currentStrikerId;
-      
-      if (match.current.strikerId === playerOutId) {
+      if (match.current.strikerId && String(match.current.strikerId) === String(recordedOutPlayerId)) {
         match.current.strikerId = null;
-      } else if (match.current.nonStrikerId === playerOutId) {
+      } else if (match.current.nonStrikerId && String(match.current.nonStrikerId) === String(recordedOutPlayerId)) {
         match.current.nonStrikerId = null;
       }
-      
-      if (match.score.wickets >= (match.maxPlayers || 11) - 1) {
+
+      const { battingTeam } = getInningsTeams(match);
+      const rawTeamSize = battingTeam?.players?.length;
+      const teamSize = (typeof rawTeamSize === 'number' && rawTeamSize > 0)
+        ? rawTeamSize
+        : (match.maxPlayers || 11);
+      const allOutThreshold = teamSize <= 1 ? 1 : Math.min(teamSize, match.maxPlayers || 11) - 1;
+
+      if (match.score.wickets >= allOutThreshold) {
         if (match.innings === 1) {
           if (match.status !== 'completed') {
             match.status = 'break';
@@ -170,7 +245,7 @@ const matchService = {
       match.score.overs += 1;
       match.score.balls = 0;
       overCompleted = true;
-      
+
       // Check if match completed by overs
       if (match.score.overs >= (match.overs || 20)) {
         if (match.innings === 1) {
@@ -204,16 +279,19 @@ const matchService = {
     } else {
       // If over completes on a wicket, the non-striker becomes the striker for the next over
       if (overCompleted && match.current.nonStrikerId) {
-         match.current.strikerId = match.current.nonStrikerId;
-         match.current.nonStrikerId = null;
+        match.current.strikerId = match.current.nonStrikerId;
+        match.current.nonStrikerId = null;
       }
     }
 
-    // 6. Push ball record
+    // 6. Increment lastEventId and push ball record
+    match.lastEventId = (match.lastEventId || 0) + 1;
+
     const ballRecord = {
       over: currentOver,
       ball: recordedBallIndex,
       strikerId: currentStrikerId,
+      nonStrikerId: currentNonStrikerId,
       bowlerId: currentBowlerId,
       runs,
       extra,
@@ -221,8 +299,10 @@ const matchService = {
       wicket,
       wicketType,
       fielderId,
+      outPlayerId: recordedOutPlayerId,
       ts: Date.now(),
       innings: match.innings || 1,
+      eventId: match.lastEventId,
     };
 
     match.balls.push(ballRecord);
@@ -232,11 +312,12 @@ const matchService = {
       match.currentOver = [];
     }
 
-    let ballText = String(runs);
+    const totalBallRuns = (runs || 0) + (extraRuns || 0);
+    let ballText = String(totalBallRuns);
     if (wicket) ballText = 'W';
-    else if (extra === 'wide') ballText = runs > 0 ? `${runs}wd` : 'WD';
-    else if (extra === 'noBall') ballText = runs > 0 ? `${runs}nb` : 'NB';
-    
+    else if (extra === 'wide') ballText = totalBallRuns > 0 ? `${totalBallRuns}WD` : 'WD';
+    else if (extra === 'noBall') ballText = totalBallRuns > 0 ? `${totalBallRuns}NB` : 'NB';
+
     match.currentOver.push(ballText);
 
     if (overCompleted) {
@@ -252,10 +333,6 @@ const matchService = {
     }
     // If it's a wide, freeHit remains true if it was already true
 
-    // 9. Increment lastEventId
-    match.lastEventId = (match.lastEventId || 0) + 1;
-    ballRecord.eventId = match.lastEventId;
-
     return match;
   },
 
@@ -268,18 +345,23 @@ const matchService = {
    */
   computeUserRoles: (match, userId, playerProfileId) => {
     const roles = [];
-    if (!match) return roles;
+    if (!match || !userId) return roles;
 
-    if (match.createdByUserId && match.createdByUserId.toString() === userId.toString()) {
+    const userIdStr = userId.toString();
+    const creatorId = match.createdByUserId && (match.createdByUserId._id || match.createdByUserId).toString();
+    if (creatorId === userIdStr) {
       roles.push('creator');
     }
 
-    if (match.scorers && match.scorers.some(id => id.toString() === userId.toString())) {
+    if (match.scorers && match.scorers.some(id => id && (id._id || id).toString() === userIdStr)) {
       roles.push('scorer');
     }
 
-    const isPlayer = match.teams && match.teams.some(team =>
-      team.players && team.players.some(p => p.playerId && p.playerId.toString() === playerProfileId?.toString())
+    const profileIdStr = playerProfileId?.toString();
+    const isPlayer = profileIdStr && match.teams && match.teams.some(team =>
+      team.players && team.players.some(p =>
+        p.playerId && (p.playerId._id || p.playerId).toString() === profileIdStr
+      )
     );
 
     if (isPlayer) {
@@ -302,23 +384,30 @@ const matchService = {
     const activityService = require('./activityService');
     const notificationService = require('../modules/notification/notification.service');
 
-    const players = [];
-    match.teams.forEach(team => {
-      team.players.forEach(p => {
-        players.push(p.playerId.toString());
+    const playerSet = new Set();
+    (match.teams || []).forEach(team => {
+      (team.players || []).forEach(p => {
+        if (p.playerId) {
+          playerSet.add((p.playerId._id || p.playerId).toString());
+        }
       });
     });
+    const players = Array.from(playerSet);
 
     for (const playerId of players) {
       // Calculate performance from balls array
       const battingBalls = match.balls.filter(b => b.strikerId && b.strikerId.toString() === playerId && b.extra !== 'wide');
-      const runs = battingBalls.reduce((sum, b) => sum + (b.runs || 0), 0);
+      const runs = battingBalls.reduce((sum, b) => (
+        b.extra !== 'bye' && b.extra !== 'legBye' ? sum + (b.runs || 0) : sum
+      ), 0);
       const balls = battingBalls.length;
-      const fours = battingBalls.filter(b => b.runs === 4).length;
-      const sixes = battingBalls.filter(b => b.runs === 6).length;
+      const fours = battingBalls.filter(b => b.extra !== 'bye' && b.extra !== 'legBye' && b.runs === 4).length;
+      const sixes = battingBalls.filter(b => b.extra !== 'bye' && b.extra !== 'legBye' && b.runs === 6).length;
 
       const bowlingBalls = match.balls.filter(b => b.bowlerId && b.bowlerId.toString() === playerId);
-      const wickets = bowlingBalls.filter(b => b.wicket).length;
+      const wickets = bowlingBalls.filter(
+        b => b.wicket && b.wicketType !== 'runOut' && b.wicketType !== 'retired'
+      ).length;
       const runsGiven = bowlingBalls.reduce((sum, b) => {
         const isExtraConceded = b.extra === 'wide' || b.extra === 'noBall';
         const penalty = isExtraConceded ? 1 : 0;
@@ -461,13 +550,16 @@ const matchService = {
    */
   getMatchHistory: async (userId, playerProfileId) => {
     const Match = require('../models/Match');
-    return await Match.find({
-      $or: [
-        { createdByUserId: userId },
-        { scorers: userId },
-        { 'teams.players.playerId': playerProfileId }
-      ]
-    }).sort({ createdAt: -1 });
+    const orConditions = [
+      { createdByUserId: userId },
+      { scorers: userId },
+    ];
+    if (playerProfileId) {
+      orConditions.push({ 'teams.players.playerId': playerProfileId });
+    }
+    return await Match.find({ $or: orConditions })
+      .populate('createdByUserId', 'name avatar')
+      .sort({ createdAt: -1 });
   },
 
   /**
@@ -482,54 +574,84 @@ const matchService = {
 
     if (!match.balls) return scorecard;
 
+    const overGroups = new Map();
+
     match.balls.forEach(ball => {
-      const { strikerId, bowlerId, runs, extra, extraRuns = 0, wicket, wicketType, fielderId } = ball;
+      const { strikerId, bowlerId, extra, wicket, wicketType, fielderId, outPlayerId } = ball;
+      const runs = ball.runs || 0;
+      const extraRuns = ball.extraRuns || 0;
 
       // 1. Batting Stats
-      if (!scorecard.batting[strikerId]) {
-        scorecard.batting[strikerId] = { runs: 0, balls: 0, sixes: 0, fours: 0, status: 'not out' };
-      }
-      
-      const isLegal = extra !== 'wide';
-      if (isLegal) {
-        scorecard.batting[strikerId].balls += 1;
-        scorecard.batting[strikerId].runs += runs;
-        if (runs === 4) scorecard.batting[strikerId].fours += 1;
-        if (runs === 6) scorecard.batting[strikerId].sixes += 1;
+      if (strikerId) {
+        if (!scorecard.batting[strikerId]) {
+          scorecard.batting[strikerId] = { runs: 0, balls: 0, sixes: 0, fours: 0, status: 'not out' };
+        }
+
+        const isLegal = extra !== 'wide';
+        const isBatRun = extra !== 'bye' && extra !== 'legBye';
+        if (isLegal) {
+          scorecard.batting[strikerId].balls += 1;
+          if (isBatRun) {
+            scorecard.batting[strikerId].runs += runs;
+            if (runs === 4) scorecard.batting[strikerId].fours += 1;
+            if (runs === 6) scorecard.batting[strikerId].sixes += 1;
+          }
+        }
       }
 
       if (wicket) {
-        scorecard.batting[strikerId].status = wicketType || 'out';
-        scorecard.batting[strikerId].dismissedBy = bowlerId;
-        scorecard.batting[strikerId].fielder = fielderId;
+        const dismissedId = outPlayerId || strikerId;
+        if (dismissedId) {
+          if (!scorecard.batting[dismissedId]) {
+            scorecard.batting[dismissedId] = { runs: 0, balls: 0, sixes: 0, fours: 0, status: 'not out' };
+          }
+          scorecard.batting[dismissedId].status = wicketType || 'out';
+          scorecard.batting[dismissedId].dismissedBy = bowlerId;
+          scorecard.batting[dismissedId].fielder = fielderId;
+        }
       }
 
       // 2. Bowling Stats
-      if (!scorecard.bowling[bowlerId]) {
-        scorecard.bowling[bowlerId] = { runs: 0, balls: 0, wickets: 0, maidens: 0, dots: 0, wides: 0, noBalls: 0 };
-      }
-      
-      const isBowlerLegal = extra !== 'wide' && extra !== 'noBall';
-      if (isBowlerLegal) {
-        scorecard.bowling[bowlerId].balls += 1;
-      }
-
-      if (extra === 'wide') scorecard.bowling[bowlerId].wides += 1;
-      if (extra === 'noBall') scorecard.bowling[bowlerId].noBalls += 1;
-      
-      // Runs conceded by bowler (wide and no-ball runs count, but byes/leg-byes don't)
       const isExtraConceded = extra === 'wide' || extra === 'noBall';
       const penalty = isExtraConceded ? 1 : 0;
-      if (extra !== 'bye' && extra !== 'legBye') {
-        scorecard.bowling[bowlerId].runs += penalty + runs + extraRuns;
-      }
 
-      if (wicket && wicketType !== 'runOut' && wicketType !== 'retired') {
-        scorecard.bowling[bowlerId].wickets += 1;
-      }
-      
-      if (runs === 0 && !isExtraConceded) {
-        scorecard.bowling[bowlerId].dots += 1;
+      if (bowlerId) {
+        if (!scorecard.bowling[bowlerId]) {
+          scorecard.bowling[bowlerId] = { runs: 0, balls: 0, wickets: 0, maidens: 0, dots: 0, wides: 0, noBalls: 0 };
+        }
+
+        const isBowlerLegal = extra !== 'wide' && extra !== 'noBall';
+        if (isBowlerLegal) {
+          scorecard.bowling[bowlerId].balls += 1;
+        }
+
+        if (extra === 'wide') scorecard.bowling[bowlerId].wides += 1;
+        if (extra === 'noBall') scorecard.bowling[bowlerId].noBalls += 1;
+
+        // Runs conceded by bowler (wide and no-ball runs count, but byes/leg-byes don't)
+        const runsConcededThisBall = (extra !== 'bye' && extra !== 'legBye')
+          ? (penalty + runs + extraRuns)
+          : 0;
+        scorecard.bowling[bowlerId].runs += runsConcededThisBall;
+
+        if (wicket && wicketType !== 'runOut' && wicketType !== 'retired') {
+          scorecard.bowling[bowlerId].wickets += 1;
+        }
+
+        if (runs === 0 && !isExtraConceded) {
+          scorecard.bowling[bowlerId].dots += 1;
+        }
+
+        // Track over group for maiden calculation
+        const overKey = `${ball.innings || 1}:${ball.over}:${bowlerId}`;
+        if (!overGroups.has(overKey)) {
+          overGroups.set(overKey, { bowlerId, legalBalls: 0, runsConceded: 0 });
+        }
+        const overEntry = overGroups.get(overKey);
+        if (isBowlerLegal) {
+          overEntry.legalBalls += 1;
+        }
+        overEntry.runsConceded += runsConcededThisBall;
       }
 
       // 3. Extras
@@ -545,6 +667,12 @@ const matchService = {
       }
     });
 
+    overGroups.forEach(({ bowlerId, legalBalls, runsConceded }) => {
+      if (legalBalls === 6 && runsConceded === 0 && scorecard.bowling[bowlerId]) {
+        scorecard.bowling[bowlerId].maidens += 1;
+      }
+    });
+
     return scorecard;
   },
 
@@ -553,40 +681,60 @@ const matchService = {
    * Also attaches `computed` snapshot from the pure engine (CRR, RRR, etc.).
    */
   enrichMatchWithNames: (match) => {
-    const matchObj = match.toObject ? match.toObject() : match;
+    const matchObj = match.toObject
+      ? match.toObject()
+      : { ...match, current: match.current ? { ...match.current } : match.current };
     const playerMap = new Map();
-    
-    // Create a map of all players in both teams
-    match.teams.forEach(team => {
-      team.players.forEach(p => {
-        playerMap.set(p.playerId?.toString() || p.nameSnapshot, p.playerId?.displayName || p.nameSnapshot);
+
+    // Create a map of all players in both teams (handles both populated and unpopulated playerId)
+    (match.teams || []).forEach(team => {
+      (team.players || []).forEach(p => {
+        const pid = (p.playerId?._id || p.playerId)?.toString() || p.nameSnapshot;
+        const displayName = p.playerId?.displayName || p.nameSnapshot;
+        if (pid) {
+          playerMap.set(pid, displayName);
+        }
       });
     });
 
     if (matchObj.current) {
-      matchObj.current.strikerName = playerMap.get(matchObj.current.strikerId) || 'Striker';
-      matchObj.current.nonStrikerName = playerMap.get(matchObj.current.nonStrikerId) || 'Non-Striker';
-      matchObj.current.bowlerName = playerMap.get(matchObj.current.bowlerId) || 'Bowler';
+      matchObj.current.strikerName = playerMap.get(matchObj.current.strikerId?.toString()) || 'Striker';
+      matchObj.current.nonStrikerName = playerMap.get(matchObj.current.nonStrikerId?.toString()) || 'Non-Striker';
+      matchObj.current.bowlerName = playerMap.get(matchObj.current.bowlerId?.toString()) || 'Bowler';
     }
 
+    const { battingTeamIndex } = getInningsTeams(match);
+    matchObj.battingTeamIndex = battingTeamIndex;
+    matchObj.battingTeam = battingTeamIndex === 1 ? 'teamB' : 'teamA';
+    matchObj.currentOver = Array.isArray(matchObj.currentOver) ? matchObj.currentOver : [];
+
     matchObj.scorecard = matchService.calculateScorecard(match);
-    
-    // Map scorecard IDs to names for easier display
+
+    // Map scorecard IDs to names for easier display while preserving keys
     const enrichedBatting = {};
     Object.keys(matchObj.scorecard.batting).forEach(id => {
       const bStats = matchObj.scorecard.batting[id];
       const name = playerMap.get(id) || id;
       const dismissedByName = playerMap.get(bStats.dismissedBy) || bStats.dismissedBy;
       const fielderName = playerMap.get(bStats.fielder) || bStats.fielder;
-      
-      enrichedBatting[id] = { 
-        ...bStats, 
+
+      enrichedBatting[id] = {
+        ...bStats,
         name,
         dismissedByName,
         fielderName
       };
     });
     matchObj.scorecard.batting = enrichedBatting;
+
+    const enrichedBowling = {};
+    Object.keys(matchObj.scorecard.bowling).forEach(id => {
+      enrichedBowling[id] = {
+        ...matchObj.scorecard.bowling[id],
+        name: playerMap.get(id) || id,
+      };
+    });
+    matchObj.scorecard.bowling = enrichedBowling;
 
     // ── Attach computed engine snapshot (CRR / RRR) ──
     // target is only relevant in 2nd innings — read from match if stored, else null

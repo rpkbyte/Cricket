@@ -1,717 +1,534 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { View, Text, ScrollView, StyleSheet, StatusBar, TouchableOpacity, Animated, Dimensions, ActivityIndicator, ImageBackground } from 'react-native';
-import { Feather } from '@expo/vector-icons';
-import { BlurView } from 'expo-blur';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import {
+  View,
+  Text,
+  ScrollView,
+  StyleSheet,
+  StatusBar,
+  TouchableOpacity,
+  RefreshControl,
+  ActivityIndicator,
+  Alert,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import { useDispatch, useSelector } from 'react-redux';
-import { createMatchThunk, startMatchThunk, selectIsLoading } from '~/store/matchSlice';
+import { useSelector, useDispatch } from 'react-redux';
 import { matchApi } from '~/services/api';
 import { useTheme } from '~/hooks/useTheme';
 import { SCREENS } from '~/constants';
-import Button from '~/components/Button';
-import Card from '~/components/Card';
+import { selectUser, selectIsLoggedIn } from '~/store/authSlice';
+import { fetchNotificationsThunk } from '~/store/notificationSlice';
 import Header from '~/components/Header';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import NotificationIcon from '~/components/NotificationIcon';
+import Avatar from '~/components/Avatar';
+import MatchFeedCard from '~/components/MatchFeedCard';
+import StoryViewerModal from '~/components/StoryViewerModal';
+import CommentsSheetModal from '~/components/CommentsSheetModal';
+import MatchOptionsSheetModal from '~/components/MatchOptionsSheetModal';
+import { toHandle } from '~/utils/helpers';
+import { triggerLightHaptic } from '~/utils/haptics';
 
 /**
- * HomeScreen — App entry screen (Neon Glassy Gen-Z)
- * Fetches real match data from backend API
+ * HomeScreen — Modern Instagram-style Home Feed
+ * Top bar (Wordmark + Create / Heart Notifications / Live DM shortcut),
+ * horizontal Stories rail for live & active matches, and edge-to-edge match feed cards.
  */
 function HomeScreen() {
-  const { colors, spacing, borderRadius, isDark } = useTheme();
+  const { colors, isDark } = useTheme();
   const navigation = useNavigation();
   const dispatch = useDispatch();
-  const isLoading = useSelector(selectIsLoading);
-  const styles = createStyles(colors, spacing, borderRadius, isDark);
+  const currentUser = useSelector(selectUser);
+  const isLoggedIn = useSelector(selectIsLoggedIn);
 
-  // Real match data from API
+  const styles = useMemo(() => createStyles(colors), [colors]);
+
   const [matches, setMatches] = useState([]);
-  const [matchesLoading, setMatchesLoading] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  // Floating dots animation
-  const dot1 = useRef(new Animated.Value(0)).current;
-  const dot2 = useRef(new Animated.Value(0)).current;
-  const dot3 = useRef(new Animated.Value(0)).current;
-  const heroFade = useRef(new Animated.Value(0)).current;
-  const heroSlide = useRef(new Animated.Value(30)).current;
+  // Modals state
+  const [storyViewer, setStoryViewer] = useState({ visible: false, index: 0 });
+  const [commentMatch, setCommentMatch] = useState(null);
+  const [optionsMatch, setOptionsMatch] = useState(null);
 
-  useEffect(() => {
-    // Hero entrance animation
-    Animated.parallel([
-      Animated.timing(heroFade, { toValue: 1, duration: 800, useNativeDriver: true }),
-      Animated.timing(heroSlide, { toValue: 0, duration: 800, useNativeDriver: true }),
-    ]).start();
-
-    // Floating dots
-    const animateDot = (dot, duration) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(dot, { toValue: 1, duration, useNativeDriver: true }),
-          Animated.timing(dot, { toValue: 0, duration, useNativeDriver: true }),
-        ])
-      ).start();
-    animateDot(dot1, 3000);
-    animateDot(dot2, 4000);
-    animateDot(dot3, 3500);
-  }, []);
-
-  // Fetch public matches from API on screen focus
-  const fetchMatches = useCallback(async () => {
+  const fetchMatches = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
-      setMatchesLoading(true);
-      const res = await matchApi.getMatches();
+      const res = await matchApi.getMatches({ limit: 30 });
       const data = res?.data || res;
-      // Handle both paginated and direct array responses
-      const matchList = data?.matches || (Array.isArray(data) ? data : []);
-      setMatches(matchList);
+      const list = data?.matches || (Array.isArray(data) ? data : []);
+      setMatches(list);
     } catch (err) {
-      console.warn('[HomeScreen] Failed to fetch matches:', err.message);
-      setMatches([]);
+      console.warn('[HomeScreen] Failed to fetch matches:', err?.message);
     } finally {
-      setMatchesLoading(false);
+      setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      fetchMatches();
-    }, [fetchMatches])
+      fetchMatches(false);
+      if (isLoggedIn) {
+        dispatch(fetchNotificationsThunk());
+      }
+    }, [fetchMatches, isLoggedIn, dispatch])
   );
 
+  // Order stories: live matches first, then break/waiting/recent
+  const storyMatches = useMemo(() => {
+    const priority = { live: 0, break: 1, waiting: 2, completed: 3 };
+    return [...matches]
+      .sort((a, b) => (priority[a.status] ?? 4) - (priority[b.status] ?? 4))
+      .slice(0, 12);
+  }, [matches]);
 
-  const handleMatchPress = (match) => {
-    if (match.matchId) {
+  const updateMatchSocial = useCallback((matchId, updater) => {
+    setMatches((prev) =>
+      prev.map((m) => {
+        if (m.matchId !== matchId) return m;
+        const currentSocial = m.social || {};
+        return {
+          ...m,
+          social: typeof updater === 'function' ? updater(currentSocial) : { ...currentSocial, ...updater },
+        };
+      })
+    );
+  }, []);
+
+  const handleToggleLike = useCallback(
+    async (match) => {
+      if (!isLoggedIn) {
+        Alert.alert('Sign in required', 'Sign in on the Profile tab to like matches.');
+        return;
+      }
+      const prevLiked = Boolean(match.social?.isLiked);
+      const prevCount = match.social?.likesCount ?? 0;
+
+      updateMatchSocial(match.matchId, (s) => ({
+        ...s,
+        isLiked: !prevLiked,
+        likesCount: Math.max(0, prevCount + (prevLiked ? -1 : 1)),
+      }));
+
+      try {
+        const res = await matchApi.toggleLike(match.matchId);
+        if (res?.success) {
+          updateMatchSocial(match.matchId, {
+            isLiked: res.data.liked,
+            likesCount: res.data.likesCount,
+          });
+        }
+      } catch (err) {
+        updateMatchSocial(match.matchId, { isLiked: prevLiked, likesCount: prevCount });
+      }
+    },
+    [isLoggedIn, updateMatchSocial]
+  );
+
+  const handleToggleBookmark = useCallback(
+    async (match) => {
+      if (!isLoggedIn) {
+        Alert.alert('Sign in required', 'Sign in on the Profile tab to save matches.');
+        return;
+      }
+      const prevSaved = Boolean(match.social?.isBookmarked);
+      updateMatchSocial(match.matchId, { isBookmarked: !prevSaved });
+
+      try {
+        const res = await matchApi.toggleBookmark(match.matchId);
+        if (res?.success) {
+          updateMatchSocial(match.matchId, {
+            isBookmarked: res.data.bookmarked,
+            bookmarksCount: res.data.bookmarksCount,
+          });
+        }
+      } catch (err) {
+        updateMatchSocial(match.matchId, { isBookmarked: prevSaved });
+      }
+    },
+    [isLoggedIn, updateMatchSocial]
+  );
+
+  const handleRequestScorer = async (match) => {
+    if (!isLoggedIn) {
+      Alert.alert('Sign in required', 'Please sign in to request scorer access.');
+      return;
+    }
+    try {
+      const res = await matchApi.requestScorer(match.matchId);
+      if (res?.success) {
+        Alert.alert('Request Sent', 'Scorer request sent to the match owner.');
+        fetchMatches(true);
+      }
+    } catch (err) {
+      Alert.alert('Error', err?.message || 'Could not send request');
+    }
+  };
+
+  const handleDeleteMatch = (match) => {
+    Alert.alert(
+      'Delete Match',
+      `Delete ${match.teams?.[0]?.name || 'Team A'} vs ${match.teams?.[1]?.name || 'Team B'}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const res = await matchApi.deleteMatch(match.matchId);
+              if (res?.success) {
+                setMatches((prev) => prev.filter((m) => m.matchId !== match.matchId));
+              }
+            } catch (err) {
+              Alert.alert('Error', err?.message || 'Failed to delete match');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handlePressMatch = (match) => {
+    if (match?.matchId) {
       navigation.navigate(SCREENS.LIVE_MATCH, { matchId: match.matchId });
     }
   };
 
-  // Calculate stats from real data
-  const totalMatches = matches.length;
-  const liveMatches = matches.filter(m => m.status === 'live').length;
-  const completedMatches = matches.filter(m => m.status === 'completed').length;
-  const waitingMatches = matches.filter(m => m.status === 'waiting').length;
+  const handlePressHost = (userId, name, avatar) => {
+    if (!userId) return;
+    if (currentUser?._id && userId.toString() === currentUser._id.toString()) {
+      navigation.navigate(SCREENS.PROFILE);
+      return;
+    }
+    navigation.navigate(SCREENS.USER_PROFILE, { userId, name, avatar });
+  };
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+    <View style={styles.screen}>
       <StatusBar
-        barStyle={colors.statusBar === 'dark' ? 'dark-content' : 'light-content'}
-        backgroundColor="transparent"
-        translucent
+        barStyle={isDark ? 'light-content' : 'dark-content'}
+        backgroundColor={colors.background}
       />
 
-      {/* Header */}
-      <Header 
-        title="CRICKET LIVE" 
-        showNotification
+      {/* Instagram Home Top Header */}
+      <Header
+        title="Cricket"
+        alignLeft
+        showHairline={false}
+        titleStyle={styles.wordmark}
+        rightComponent={
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => {
+                triggerLightHaptic();
+                navigation.navigate(SCREENS.CREATE);
+              }}
+              accessibilityLabel="Create match"
+            >
+              <Ionicons name="add-circle-outline" size={25} color={colors.textPrimary} />
+            </TouchableOpacity>
+
+            <NotificationIcon />
+
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => {
+                triggerLightHaptic();
+                navigation.navigate(SCREENS.LIVE_TAB);
+              }}
+              accessibilityLabel="Live center"
+            >
+              <Ionicons name="paper-plane-outline" size={23} color={colors.textPrimary} />
+            </TouchableOpacity>
+          </View>
+        }
       />
 
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchMatches(true)}
+            tintColor={colors.textSecondary}
+          />
+        }
       >
-
-        {/* Hero Section: Modern Local Vibe */}
-        <Animated.View
-          style={[
-            styles.heroContainer,
-            {
-              opacity: heroFade,
-              transform: [{ translateY: heroSlide }],
-            },
-          ]}
+        {/* Horizontal Stories Rail */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.storiesRail}
+          style={styles.storiesRailContainer}
         >
-          <ImageBackground
-            source={{ uri: 'https://images.unsplash.com/photo-1589801258277-5074520423f1?q=80&w=1000&auto=format&fit=crop' }}
-            style={styles.heroImage}
-            imageStyle={{ borderRadius: borderRadius['2xl'] }}
+          {/* Your Story / Quick Create */}
+          <TouchableOpacity
+            style={styles.storyItem}
+            onPress={() => {
+              triggerLightHaptic();
+              navigation.navigate(SCREENS.CREATE);
+            }}
+            activeOpacity={0.75}
           >
-            <LinearGradient
-              colors={['rgba(0,0,0,0.2)', 'rgba(0,0,0,0.9)']}
-              style={styles.heroOverlay}
-            >
-              <View style={styles.heroContentModern}>
-                <View style={styles.heroBadgeModern}>
-                  <Feather name="zap" size={10} color="#FFD600" />
-                  <Text style={styles.heroBadgeTextModern}>STREET LEGENDS</Text>
-                </View>
-                <Text style={styles.heroTitleModern}>BATTING{'\n'}STREETS</Text>
-                <Text style={styles.heroSubtitleModern}>
-                  Professional scoring for every street and gully. Track your journey to the top.
-                </Text>
+            <View style={styles.yourStoryWrap}>
+              <Avatar
+                uri={currentUser?.avatar}
+                name={currentUser?.name || '+'}
+                size={62}
+              />
+              <View style={[styles.storyAddBadge, { backgroundColor: colors.primary, borderColor: colors.background }]}>
+                <Ionicons name="add" size={14} color="#FFFFFF" />
               </View>
-            </LinearGradient>
-          </ImageBackground>
-        </Animated.View>
+            </View>
+            <Text style={styles.storyLabel} numberOfLines={1}>
+              New match
+            </Text>
+          </TouchableOpacity>
 
-        {/* Quick Actions */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Quick Actions</Text>
-          <View style={styles.sectionLine} />
-        </View>
-        <View style={styles.actionRow}>
-          <Button
-            title="Start Match"
-            onPress={() => navigation.navigate(SCREENS.QUICK_MATCH)}
-            variant="primary"
-            size="md"
-            style={styles.primaryAction}
-            leftIcon={<Feather name="plus-circle" size={18} color="#fff" />}
-          />
-          <Button
-            title="Scorecards"
-            onPress={() => navigation.navigate(SCREENS.HISTORY)}
-            variant="secondary"
-            size="md"
-            style={styles.secondaryAction}
-            leftIcon={<Feather name="list" size={18} color={colors.primary} />}
-          />
-        </View>
+          {/* Match Stories */}
+          {storyMatches.map((match, idx) => {
+            const isLive = match.status === 'live';
+            const teamA = match.teams?.[0]?.name || 'A';
+            const teamB = match.teams?.[1]?.name || 'B';
+            const hostName = match.createdByUserId?.name || `${teamA}`;
+            const label = isLive ? `${teamA} v ${teamB}` : toHandle(hostName);
 
-        {/* horizontal Match Cards */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Featured Matches</Text>
-          <View style={styles.sectionLine} />
-        </View>
+            return (
+              <TouchableOpacity
+                key={match.matchId || match._id || idx}
+                style={styles.storyItem}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setStoryViewer({ visible: true, index: idx });
+                }}
+                activeOpacity={0.75}
+              >
+                <View style={styles.storyAvatarWrap}>
+                  <Avatar
+                    uri={match.createdByUserId?.avatar}
+                    name={teamA}
+                    size={66}
+                    showRing={isLive || match.status === 'break' || match.status === 'waiting'}
+                    ringColor={isLive || match.status === 'waiting' ? undefined : colors.border}
+                  />
+                  {isLive && (
+                    <View style={[styles.storyLiveTag, { backgroundColor: colors.danger, borderColor: colors.background }]}>
+                      <Text style={styles.storyLiveTagText}>LIVE</Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.storyLabel} numberOfLines={1}>
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
 
-        {matchesLoading ? (
-          <View style={styles.loadingContainer}>
-            <ActivityIndicator size="small" color={colors.primary} />
-            <Text style={styles.loadingText}>Loading matches...</Text>
+        {/* Feed Posts */}
+        {loading && matches.length === 0 ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="small" color={colors.textSecondary} />
           </View>
         ) : matches.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <Feather name="calendar" size={32} color={colors.textTertiary} />
-            <Text style={styles.emptyText}>No matches scheduled yet.</Text>
+          <View style={styles.emptyBox}>
+            <Ionicons name="radio-outline" size={44} color={colors.textTertiary} />
+            <Text style={styles.emptyTitle}>No matches in your feed yet</Text>
+            <Text style={styles.emptySub}>
+              Start a quick match or follow players to see live ball-by-ball updates here.
+            </Text>
+            <TouchableOpacity
+              style={[styles.emptyCta, { backgroundColor: colors.primary }]}
+              onPress={() => navigation.navigate(SCREENS.CREATE)}
+            >
+              <Text style={styles.emptyCtaText}>Create a Match</Text>
+            </TouchableOpacity>
           </View>
         ) : (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            snapToInterval={SCREEN_WIDTH - spacing[4] * 2 + spacing[3]}
-            decelerationRate="fast"
-            contentContainerStyle={styles.horizontalScrollContent}
-          >
-            {matches.map((match, index) => (
-              <MatchQuickCard
-                key={`match-${match.matchId || match._id || index}-${index}`}
-                teamA={match.teams?.[0]?.name || 'Team A'}
-                teamB={match.teams?.[1]?.name || 'Team B'}
-                status={
-                  (match.status === 'completed' && (match.innings === 1 || !match.innings))
-                    ? 'BREAK'
-                    : match.status?.toUpperCase() || 'WAITING'
-                }
-                score={
-                  match.status === 'live' || (match.status === 'completed' && (match.innings === 1 || !match.innings))
-                    ? `${match.score?.runs || 0}/${match.score?.wickets || 0}`
-                    : match.status === 'completed'
-                      ? 'Final Result'
-                      : 'Not Started'
-                }
-                overs={match.score?.overs ? `${match.score.overs}.${match.score.balls || 0} Ov` : null}
-                onPress={() => handleMatchPress(match)}
-                colors={colors}
-                spacing={spacing}
-                borderRadius={borderRadius}
-                isDark={isDark}
-              />
-            ))}
-          </ScrollView>
+          matches.map((match, index) => (
+            <MatchFeedCard
+              key={match.matchId || match._id || index}
+              match={match}
+              onPressMatch={handlePressMatch}
+              onPressHost={handlePressHost}
+              onToggleLike={handleToggleLike}
+              onToggleBookmark={handleToggleBookmark}
+              onOpenComments={(m) => setCommentMatch(m)}
+              onOpenOptions={(m) => setOptionsMatch(m)}
+              onPressStory={(m) => {
+                const idx = storyMatches.findIndex((s) => s.matchId === m.matchId);
+                setStoryViewer({ visible: true, index: idx >= 0 ? idx : 0 });
+              }}
+            />
+          ))
         )}
-
-        {/* Quick Stats from Real Data */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Overview</Text>
-          <View style={styles.sectionLine} />
-        </View>
-        <View style={styles.statsGrid}>
-          <QuickStatCard icon="activity" label="Total" value={String(totalMatches)} colors={colors} spacing={spacing} borderRadius={borderRadius} />
-          <QuickStatCard icon="play-circle" label="Live" value={String(liveMatches)} colors={colors} spacing={spacing} borderRadius={borderRadius} />
-          <QuickStatCard icon="check-circle" label="Done" value={String(completedMatches)} colors={colors} spacing={spacing} borderRadius={borderRadius} />
-          <QuickStatCard icon="clock" label="Waiting" value={String(waitingMatches)} colors={colors} spacing={spacing} borderRadius={borderRadius} />
-        </View>
-
-        {/* Daily Stats Section */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Daily Stats</Text>
-          <View style={styles.sectionLine} />
-        </View>
-        <View style={styles.dailyStatsContainer}>
-          <LinearGradient
-            colors={isDark ? ['rgba(255, 214, 0, 0.1)', 'rgba(255, 214, 0, 0.02)'] : ['#FFFDE7', '#FFFFFF']}
-            style={styles.dailyStatsCard}
-          >
-            <View style={styles.statItem}>
-              <View style={styles.statIconContainer}>
-                <Feather name="award" size={18} color={colors.primary} />
-              </View>
-              <View>
-                <Text style={styles.statLabel}>Top Scorer</Text>
-                <Text style={styles.statValue}>Aryan Sharma (42 runs)</Text>
-              </View>
-            </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statItem}>
-              <View style={styles.statIconContainer}>
-                <Feather name="target" size={18} color={colors.primary} />
-              </View>
-              <View>
-                <Text style={styles.statLabel}>Best Spell</Text>
-                <Text style={styles.statValue}>Rohit V. (3/12)</Text>
-              </View>
-            </View>
-            <View style={styles.statDivider} />
-            <View style={styles.statItem}>
-              <View style={styles.statIconContainer}>
-                <Feather name="trending-up" size={18} color={colors.primary} />
-              </View>
-              <View>
-                <Text style={styles.statLabel}>Runs Today</Text>
-                <Text style={styles.statValue}>842 Runs Today</Text>
-              </View>
-            </View>
-          </LinearGradient>
-        </View>
-
-        {/* Bottom spacer for floating tab bar */}
-        <View style={styles.bottomSpacer} />
       </ScrollView>
-    </SafeAreaView>
-  );
-}
 
-// ── Inline sub-component: Match Card ─────────────────────────────────────────
-function MatchQuickCard({ teamA, teamB, status, score, overs, onPress, colors, spacing, borderRadius, isDark }) {
-  const isLive = status === 'LIVE';
-  const pulseAnim = useRef(new Animated.Value(1)).current;
+      {/* Full-Screen Story Viewer */}
+      <StoryViewerModal
+        visible={storyViewer.visible}
+        stories={storyMatches}
+        initialIndex={storyViewer.index}
+        onClose={() => setStoryViewer((prev) => ({ ...prev, visible: false }))}
+        onOpenMatch={handlePressMatch}
+        onToggleLike={handleToggleLike}
+      />
 
-  useEffect(() => {
-    if (isLive) {
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, { toValue: 0.4, duration: 1000, useNativeDriver: true }),
-          Animated.timing(pulseAnim, { toValue: 1, duration: 1000, useNativeDriver: true }),
-        ])
-      ).start();
-    }
-  }, [isLive]);
+      {/* Comments Bottom Sheet */}
+      <CommentsSheetModal
+        visible={!!commentMatch}
+        match={commentMatch}
+        onClose={() => setCommentMatch(null)}
+        onCommentsCountChange={(matchId, commentsCount) => {
+          updateMatchSocial(matchId, { commentsCount });
+        }}
+      />
 
-  const cardStyles = StyleSheet.create({
-    card: {
-      width: SCREEN_WIDTH * 0.82,
-      backgroundColor: isDark ? 'rgba(30, 30, 30, 0.8)' : '#FFFFFF',
-      borderRadius: borderRadius['2xl'],
-      padding: spacing[5],
-      marginRight: spacing[4],
-      borderWidth: 1.5,
-      borderColor: isLive ? colors.danger + '40' : colors.glassBorder,
-      shadowColor: isLive ? colors.danger : '#000',
-      shadowOffset: { width: 0, height: 10 },
-      shadowOpacity: isLive ? 0.25 : 0.1,
-      shadowRadius: 15,
-      elevation: 8,
-      overflow: 'hidden',
-    },
-    statusHeader: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: spacing[4],
-    },
-    liveBadge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: colors.danger + '15',
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      borderRadius: 6,
-      gap: 6,
-    },
-    liveDot: {
-      width: 6,
-      height: 6,
-      borderRadius: 3,
-      backgroundColor: colors.danger,
-    },
-    statusText: {
-      fontSize: 10,
-      fontWeight: '900',
-      color: isLive ? colors.danger : colors.textSecondary,
-      letterSpacing: 1.5,
-    },
-    formatText: {
-      fontSize: 10,
-      fontWeight: '700',
-      color: colors.textTertiary,
-      textTransform: 'uppercase',
-    },
-    teamsRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginBottom: spacing[4],
-    },
-    teamBlock: {
-      alignItems: 'center',
-      flex: 1,
-    },
-    teamInitialContainer: {
-      width: 48,
-      height: 48,
-      borderRadius: 24,
-      backgroundColor: colors.surfaceVariant,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 8,
-      borderWidth: 1,
-      borderColor: colors.glassBorder,
-    },
-    teamInitial: {
-      fontSize: 18,
-      fontWeight: '900',
-      color: colors.textPrimary,
-    },
-    teamName: {
-      fontSize: 12,
-      fontWeight: '800',
-      color: colors.textPrimary,
-      textAlign: 'center',
-    },
-    vsContainer: {
-      paddingHorizontal: 12,
-    },
-    vsText: {
-      fontSize: 14,
-      fontWeight: '900',
-      color: colors.textTertiary,
-      fontStyle: 'italic',
-    },
-    scoreContainer: {
-      alignItems: 'center',
-      paddingTop: spacing[2],
-      borderTopWidth: 1,
-      borderTopColor: colors.glassBorder,
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-    },
-    scoreText: {
-      fontSize: 22,
-      fontWeight: '900',
-      color: colors.primary,
-      letterSpacing: -0.5,
-    },
-    oversText: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: colors.textSecondary,
-    },
-    venueRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      marginTop: 12,
-    },
-    venueText: {
-      fontSize: 10,
-      color: colors.textTertiary,
-      fontWeight: '600',
-    },
-  });
-
-  const initials = (name) => (name || '?').substring(0, 2).toUpperCase();
-
-  return (
-    <TouchableOpacity style={cardStyles.card} onPress={onPress} activeOpacity={0.9}>
-      <View style={cardStyles.statusHeader}>
-        {isLive ? (
-          <View style={cardStyles.liveBadge}>
-            <Animated.View style={[cardStyles.liveDot, { opacity: pulseAnim }]} />
-            <Text style={cardStyles.statusText}>LIVE</Text>
-          </View>
-        ) : (
-          <Text style={cardStyles.statusText}>{status}</Text>
-        )}
-        <Text style={cardStyles.formatText}>T20 GULLY</Text>
-      </View>
-
-      <View style={cardStyles.teamsRow}>
-        <View style={cardStyles.teamBlock}>
-          <View style={cardStyles.teamInitialContainer}>
-            <Text style={cardStyles.teamInitial}>{initials(teamA)}</Text>
-          </View>
-          <Text style={cardStyles.teamName} numberOfLines={1}>{teamA}</Text>
-        </View>
-
-        <View style={cardStyles.vsContainer}>
-          <Text style={cardStyles.vsText}>VS</Text>
-        </View>
-
-        <View style={cardStyles.teamBlock}>
-          <View style={cardStyles.teamInitialContainer}>
-            <Text style={cardStyles.teamInitial}>{initials(teamB)}</Text>
-          </View>
-          <Text style={cardStyles.teamName} numberOfLines={1}>{teamB}</Text>
-        </View>
-      </View>
-
-      <View style={cardStyles.scoreContainer}>
-        <Text style={cardStyles.scoreText}>{score}</Text>
-        {overs && <Text style={cardStyles.oversText}>{overs}</Text>}
-      </View>
-
-      <View style={cardStyles.venueRow}>
-        <Feather name="map-pin" size={10} color={colors.textTertiary} />
-        <Text style={cardStyles.venueText}>Street Arena • Sector 42</Text>
-      </View>
-    </TouchableOpacity>
-  );
-}
-
-// ── Inline sub-component: Quick Stat Card ────────────────────────────────────
-function QuickStatCard({ icon, label, value, colors, spacing, borderRadius }) {
-  const s = StyleSheet.create({
-    card: {
-      flex: 1,
-      backgroundColor: colors.glassBg,
-      borderRadius: borderRadius.xl,
-      borderWidth: 1,
-      borderColor: colors.glassBorder,
-      padding: spacing[3],
-      alignItems: 'center',
-      margin: spacing[1],
-    },
-    icon: {
-      fontSize: 22,
-      marginBottom: spacing[1],
-    },
-    value: {
-      fontSize: 20,
-      fontWeight: '800',
-      color: colors.primary,
-      letterSpacing: -0.5,
-    },
-    label: {
-      fontSize: 11,
-      fontWeight: '600',
-      color: colors.textSecondary,
-      marginTop: 2,
-      letterSpacing: 0.3,
-    },
-  });
-
-  return (
-    <View style={s.card}>
-      <Feather name={icon} size={22} color={colors.primary} style={{marginBottom: 6}} />
-      <Text style={s.value}>{value}</Text>
-      <Text style={s.label}>{label}</Text>
+      {/* Match Options Bottom Sheet */}
+      <MatchOptionsSheetModal
+        visible={!!optionsMatch}
+        match={optionsMatch}
+        currentUserId={currentUser?._id}
+        onClose={() => setOptionsMatch(null)}
+        onOpenMatch={handlePressMatch}
+        onToggleBookmark={handleToggleBookmark}
+        onRequestScorer={handleRequestScorer}
+        onDeleteMatch={handleDeleteMatch}
+      />
     </View>
   );
 }
 
-// ── Styles ─────────────────────────────────────────────────────────────────────
-function createStyles(colors, spacing, borderRadius, isDark) {
+function createStyles(colors) {
   return StyleSheet.create({
-    safeArea: {
+    screen: {
       flex: 1,
       backgroundColor: colors.background,
+    },
+    wordmark: {
+      fontSize: 23,
+      fontWeight: '700',
+      letterSpacing: -0.6,
+    },
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    headerIconBtn: {
+      width: 34,
+      height: 34,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     scroll: {
       flex: 1,
     },
     scrollContent: {
-      paddingHorizontal: spacing[4],
-      paddingTop: spacing[4],
-      paddingBottom: spacing[4],
+      paddingBottom: 24,
     },
-    horizontalScrollContent: {
-      paddingLeft: 0,
-      paddingRight: spacing[4],
-      paddingBottom: spacing[4],
-      paddingTop: spacing[2],
+    storiesRailContainer: {
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
     },
-
-    // ── Hero (Ultra Modern Edition) ──────────────────────────────────────────
-    heroContainer: {
-      marginBottom: spacing[6],
-      height: 280,
+    storiesRail: {
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      gap: 14,
+      alignItems: 'flex-start',
     },
-    heroImage: {
-      flex: 1,
-      justifyContent: 'flex-end',
-    },
-    heroOverlay: {
-      ...StyleSheet.absoluteFillObject,
-      justifyContent: 'flex-end',
-      padding: spacing[6],
-    },
-    heroContentModern: {
-      paddingBottom: spacing[2],
-    },
-    heroBadgeModern: {
-      flexDirection: 'row',
+    storyItem: {
+      width: 70,
       alignItems: 'center',
-      backgroundColor: 'rgba(0, 0, 0, 0.5)',
-      alignSelf: 'flex-start',
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      borderRadius: 20,
-      marginBottom: 12,
-      borderWidth: 1,
-      borderColor: 'rgba(255, 255, 255, 0.1)',
-      gap: 6,
+      gap: 5,
     },
-    heroBadgeTextModern: {
-      color: '#FFD600',
-      fontSize: 10,
-      fontWeight: '800',
-      letterSpacing: 1.2,
+    yourStoryWrap: {
+      width: 66,
+      height: 66,
+      alignItems: 'center',
+      justifyContent: 'center',
+      position: 'relative',
     },
-    heroTitleModern: {
-      fontSize: 48,
-      fontWeight: '900',
+    storyAddBadge: {
+      position: 'absolute',
+      right: 1,
+      bottom: 1,
+      width: 22,
+      height: 22,
+      borderRadius: 11,
+      borderWidth: 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    storyAvatarWrap: {
+      position: 'relative',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    storyLiveTag: {
+      position: 'absolute',
+      bottom: -3,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+      borderRadius: 4,
+      borderWidth: 1.5,
+    },
+    storyLiveTagText: {
       color: '#FFFFFF',
-      lineHeight: 46,
-      marginBottom: spacing[2],
-      letterSpacing: -1,
-    },
-    heroSubtitleModern: {
-      fontSize: 14,
-      color: 'rgba(255, 255, 255, 0.7)',
-      lineHeight: 20,
-      fontWeight: '500',
-      maxWidth: '85%',
-    },
-
-    // ── Venue Row ────────────────────────────────────────────────────────────
-    venueRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      marginTop: 4,
-    },
-
-    // ── Sections ──────────────────────────────────────────────────────────────
-    sectionHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginBottom: spacing[4],
-      marginTop: spacing[4],
-      gap: spacing[3],
-    },
-    sectionTitle: {
-      fontSize: 12,
-      fontWeight: '900',
-      color: colors.textSecondary,
-      letterSpacing: 2,
-      textTransform: 'uppercase',
-    },
-    sectionLine: {
-      flex: 1,
-      height: 1,
-      backgroundColor: colors.glassBorder,
-    },
-
-    // ── Actions ───────────────────────────────────────────────────────────────
-    actionRow: {
-      flexDirection: 'row',
-      gap: spacing[3],
-      marginBottom: spacing[6],
-    },
-    primaryAction: {
-      flex: 1.2,
-    },
-    secondaryAction: {
-      flex: 1,
-    },
-
-    // ── Daily Stats ───────────────────────────────────────────────────────────
-    dailyStatsContainer: {
-      marginBottom: spacing[4],
-    },
-    dailyStatsCard: {
-      borderRadius: borderRadius.xl,
-      padding: spacing[4],
-      borderWidth: 1,
-      borderColor: colors.glassBorder,
-    },
-    statItem: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing[3],
-    },
-    statIconContainer: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      backgroundColor: 'rgba(255, 255, 255, 0.05)',
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    statIcon: {
-      fontSize: 18,
-    },
-    statLabel: {
-      fontSize: 10,
+      fontSize: 8.5,
       fontWeight: '700',
-      color: colors.textTertiary,
-      textTransform: 'uppercase',
-      letterSpacing: 0.5,
+      letterSpacing: 0.3,
     },
-    statValue: {
-      fontSize: 14,
-      fontWeight: '800',
+    storyLabel: {
+      fontSize: 11.5,
       color: colors.textPrimary,
-      marginTop: 2,
+      textAlign: 'center',
+      maxWidth: 68,
     },
-    statDivider: {
-      height: 1,
-      backgroundColor: colors.glassBorder,
-      marginVertical: spacing[3],
-      marginLeft: 50,
-    },
-
-    // ── Loading / Empty ──────────────────────────────────────────────────────
-    loadingContainer: {
-      flexDirection: 'row',
+    centerBox: {
+      paddingVertical: 64,
       alignItems: 'center',
       justifyContent: 'center',
-      paddingVertical: spacing[6],
-      gap: spacing[2],
     },
-    loadingText: {
-      fontSize: 13,
-      color: colors.textSecondary,
-      fontWeight: '500',
-    },
-    emptyContainer: {
+    emptyBox: {
+      paddingHorizontal: 32,
+      paddingVertical: 64,
       alignItems: 'center',
-      paddingVertical: spacing[6],
+      gap: 10,
     },
-    emptyEmoji: {
-      fontSize: 32,
-      marginBottom: spacing[2],
+    emptyTitle: {
+      fontSize: 17,
+      fontWeight: '700',
+      color: colors.textPrimary,
+      textAlign: 'center',
     },
-    emptyText: {
-      fontSize: 14,
+    emptySub: {
+      fontSize: 13.5,
       color: colors.textSecondary,
-      fontWeight: '500',
+      textAlign: 'center',
+      lineHeight: 19,
     },
-
-    // ── Stats Grid ───────────────────────────────────────────────────────────
-    statsGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      marginHorizontal: -spacing[1],
-      marginBottom: spacing[4],
+    emptyCta: {
+      marginTop: 8,
+      paddingHorizontal: 20,
+      height: 38,
+      borderRadius: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
-
-    // Extra bottom padding so content doesn't hide behind floating tab bar
-    bottomSpacer: {
-      height: 120,
+    emptyCtaText: {
+      color: '#FFFFFF',
+      fontSize: 14,
+      fontWeight: '600',
     },
   });
 }

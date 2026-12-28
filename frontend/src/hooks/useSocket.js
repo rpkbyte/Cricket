@@ -1,37 +1,62 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useDispatch } from 'react-redux';
-import { connectSocket, disconnectSocket, joinMatch, listenToScoreUpdates, removeEventListeners } from '~/services/socket';
+import {
+  connectSocket,
+  joinMatch,
+  leaveMatch,
+  listenToScoreUpdates,
+  listenToMatchDeleted,
+} from '~/services/socket';
 import { setMatchFromSocket } from '~/store/matchSlice';
 
 /**
  * useSocket — hook for Socket.IO connection handling
  *
- * @param {string} matchId  - ID of the match to join
+ * @param {string} matchId - ID of the match to join
+ * @param {object} [options] - Optional socket callbacks
+ * @param {Function} [options.onMatchDeleted] - Called when the match is deleted
  */
-function useSocket(matchId) {
+function useSocket(matchId, options = {}) {
   const dispatch = useDispatch();
+  const onMatchDeleted = options?.onMatchDeleted;
+  const onMatchDeletedRef = useRef(onMatchDeleted);
+
+  useEffect(() => {
+    onMatchDeletedRef.current = onMatchDeleted;
+  }, [onMatchDeleted]);
 
   useEffect(() => {
     if (!matchId) return;
 
-    // Connect and join match room
-    const socket = connectSocket();
+    // Ensure singleton socket is connected and join match room
+    connectSocket();
     joinMatch(matchId);
 
     // Listen to updates from socket
     const handleUpdate = (data) => {
+      if (data?.matchId && data.matchId !== matchId) return;
       // The socket sends the updated match document
       dispatch(setMatchFromSocket(data));
     };
 
-    listenToScoreUpdates(handleUpdate);
+    const handleDeleted = (data) => {
+      if (data?.matchId && data.matchId !== matchId) return;
+      if (onMatchDeletedRef.current) {
+        onMatchDeletedRef.current(data);
+      }
+    };
 
-    // Cleanup on unmount or when matchId changes
+    const unsubscribeScore = listenToScoreUpdates(handleUpdate);
+    const unsubscribeDeleted = listenToMatchDeleted(handleDeleted);
+
+    // Cleanup listeners and leave room on unmount or when matchId changes
     return () => {
-      removeEventListeners();
-      disconnectSocket();
+      unsubscribeScore();
+      unsubscribeDeleted();
+      leaveMatch(matchId);
     };
   }, [matchId, dispatch]);
 }
 
+export { useSocket };
 export default useSocket;

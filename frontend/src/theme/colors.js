@@ -1,218 +1,209 @@
 /**
  * Color palette for the Cricket app
- * Neon Glassy aesthetic — Gen-Z inspired
- * Light and Dark mode definitions
+ * Modern Instagram (2025/2026) flat minimal design tokens
+ * Pure Light (#FFFFFF) and OLED Dark (#000000) — zero neon glow, zero glassmorphism
  */
 
-const palette = {
-  // ── Neon Core ──────────────────────────────────────────────────────────────
-  neonCyan:    '#00F0FF',
-  neonCyanDim: '#00B4D8',
-  neonCyanGlow: 'rgba(0, 240, 255, 0.35)',
+const tokens = {
+  // Primary & Social Accent Tokens
+  igBlue: '#0095F6',
+  igBlueLight: '#4CB5F9',
+  igBlueDark: '#0074CC',
+  igRed: '#ED4956',
+  igRedLight: '#FF6B78',
+  igGreen: '#1A7F37',
+  igGreenDark: '#34C759',
+  igAmber: '#FCAF45',
 
-  violet:      '#BF5AF2',
-  violetDim:   '#7B2FF0',
-  violetGlow:  'rgba(191, 90, 242, 0.3)',
+  // Story Ring Gradient (exact Instagram triad)
+  storyRing: ['#FCAF45', '#FD1D1D', '#833AB4'],
 
-  magenta:     '#FF2D78',
-  magentaDim:  '#E8156D',
-  magentaGlow: 'rgba(255, 45, 120, 0.3)',
+  // Light Mode Neutrals
+  lightBg: '#FFFFFF',
+  lightElevated: '#FAFAFA',
+  lightChip: '#EFEFEF',
+  lightBorder: '#DBDBDB',
+  lightTextPrimary: '#000000',
+  lightTextSecondary: '#737373',
+  lightTextTertiary: '#8E8E8E',
+  lightTextDisabled: '#A8A8A8',
 
-  neonGreen:   '#39FF14',
-  neonGreenDim: '#2ECC40',
-  neonGreenGlow: 'rgba(57, 255, 20, 0.3)',
-
-  neonGold:    '#FFD600',
-  neonGoldDim: '#FFC107',
-  neonGoldGlow: 'rgba(255, 214, 0, 0.35)',
-
-  neonRed:     '#FF3B5C',
-  neonRedDim:  '#E53950',
-  neonRedGlow: 'rgba(255, 59, 92, 0.35)',
-
-  // ── Deep Space Darks ───────────────────────────────────────────────────────
-  space: {
-    950: '#050714',
-    900: '#0A0E1A',
-    850: '#0E1225',
-    800: '#131830',
-    700: '#1A2040',
-    600: '#232B52',
-    500: '#2E3768',
-    400: '#4A5280',
-    300: '#6B7199',
-    200: '#9498B3',
-    100: '#C0C3D4',
-    50:  '#E8E9F0',
-  },
-
-  // ── Light Mode Tints ───────────────────────────────────────────────────────
-  frost: {
-    50:  '#F5F7FF',
-    100: '#EDF0FB',
-    200: '#DDE2F5',
-    300: '#C8CFE8',
-    400: '#A0AAC8',
-    500: '#7882A0',
-    600: '#5A6280',
-    700: '#3E4560',
-    800: '#252A40',
-    900: '#151828',
-  },
+  // OLED Dark Mode Neutrals
+  darkBg: '#000000',
+  darkElevated: '#121212',
+  darkChip: '#262626',
+  darkBorder: '#262626',
+  darkTextPrimary: '#FFFFFF',
+  darkTextSecondary: '#A8A8A8',
+  darkTextTertiary: '#737373',
+  darkTextDisabled: '#555555',
 
   white: '#FFFFFF',
   black: '#000000',
-  transparent: 'transparent',
 };
 
 export const lightColors = {
-  // ── Backgrounds ──────────────────────────────────────────────────────────
-  background:      palette.frost[50],
-  surface:         palette.white,
-  surfaceVariant:  palette.frost[100],
-  card:            'rgba(255, 255, 255, 0.88)',
+  // Backgrounds & Surfaces
+  background: tokens.lightBg,
+  surface: tokens.lightBg,
+  surfaceElevated: tokens.lightElevated,
+  surfaceVariant: tokens.lightChip,
+  card: tokens.lightBg,
+  sheetBg: tokens.lightBg,
 
-  // ── Glass ────────────────────────────────────────────────────────────────
-  glassBg:         'rgba(255, 255, 255, 0.72)',
-  glassBorder:     'rgba(0, 180, 216, 0.18)',
-  neonGlow:        palette.neonCyanGlow,
+  // Legacy surface keys mapped cleanly to flat surfaces (zero glass/blur)
+  glassBg: tokens.lightBg,
+  glassBorder: tokens.lightBorder,
+  neonGlow: 'transparent',
 
-  // ── Gradients ────────────────────────────────────────────────────────────
-  gradientStart:   '#00B4D8',
-  gradientMid:     '#7B2FF0',
-  gradientEnd:     '#FF2D78',
+  // Story Gradient
+  storyRing: tokens.storyRing,
+  gradientStart: tokens.storyRing[0],
+  gradientMid: tokens.storyRing[1],
+  gradientEnd: tokens.storyRing[2],
 
-  // ── Brand ────────────────────────────────────────────────────────────────
-  primary:          palette.neonCyanDim,
-  primaryLight:     '#4DD9E8',
-  primaryDark:      '#0090A8',
-  primaryContainer: 'rgba(0, 180, 216, 0.10)',
+  // Brand & Actions
+  primary: tokens.igBlue,
+  primaryLight: tokens.igBlueLight,
+  primaryDark: tokens.igBlueDark,
+  primaryContainer: '#E7F3FF',
 
-  // ── Accent ───────────────────────────────────────────────────────────────
-  accent:           palette.violetDim,
-  accentLight:      '#A855F7',
-  accentDark:       '#5B21B6',
-  accentContainer:  'rgba(123, 47, 240, 0.08)',
+  accent: tokens.igBlue,
+  accentLight: tokens.igBlueLight,
+  accentDark: tokens.igBlueDark,
+  accentContainer: tokens.lightChip,
 
-  // ── Danger (Wicket) ──────────────────────────────────────────────────────
-  danger:           '#E53950',
-  dangerLight:      '#FF6B7F',
-  dangerContainer:  'rgba(229, 57, 80, 0.08)',
+  // Semantic Feedback
+  like: tokens.igRed,
+  danger: tokens.igRed,
+  dangerLight: tokens.igRedLight,
+  dangerContainer: 'rgba(237, 73, 86, 0.08)',
+  success: tokens.igGreen,
+  warning: '#D97706',
 
-  // ── Feedback ─────────────────────────────────────────────────────────────
-  success:          palette.neonGreenDim,
-  warning:          palette.neonGoldDim,
+  // Text
+  textPrimary: tokens.lightTextPrimary,
+  textSecondary: tokens.lightTextSecondary,
+  textTertiary: tokens.lightTextTertiary,
+  textDisabled: tokens.lightTextDisabled,
+  textOnPrimary: tokens.white,
+  textOnDanger: tokens.white,
+  textOnAccent: tokens.white,
 
-  // ── Text ─────────────────────────────────────────────────────────────────
-  textPrimary:    palette.frost[900],
-  textSecondary:  palette.frost[600],
-  textTertiary:   palette.frost[400],
-  textDisabled:   palette.frost[300],
-  textOnPrimary:  palette.white,
-  textOnDanger:   palette.white,
-  textOnAccent:   palette.white,
+  // Hairlines & Borders (0.5px Instagram structural dividers)
+  border: tokens.lightBorder,
+  divider: tokens.lightBorder,
+  hairline: tokens.lightBorder,
 
-  // ── Borders & Dividers ───────────────────────────────────────────────────
-  border:  palette.frost[200],
-  divider: palette.frost[100],
+  // Chips & Pills
+  chipBg: tokens.lightChip,
+  chipText: tokens.lightTextPrimary,
+  chipActiveBg: tokens.lightTextPrimary,
+  chipActiveText: tokens.white,
 
-  // ── Score Buttons ────────────────────────────────────────────────────────
-  scoreDefault:     palette.frost[100],
-  scoreDefaultText: palette.frost[800],
-  scoreFour:        'rgba(46, 204, 64, 0.12)',
-  scoreFourText:    palette.neonGreenDim,
-  scoreSix:         'rgba(255, 193, 7, 0.12)',
-  scoreSixText:     '#D4A300',
-  scoreWicket:      'rgba(229, 57, 80, 0.10)',
-  scoreWicketText:  '#E53950',
-  scoreExtra:       palette.frost[100],
-  scoreExtraText:   palette.frost[600],
+  // Score Buttons (flat, high-contrast, zero glow)
+  scoreDefault: tokens.lightChip,
+  scoreDefaultText: tokens.lightTextPrimary,
+  scoreFour: '#E8F8EF',
+  scoreFourText: tokens.igGreen,
+  scoreSix: '#FFF4E5',
+  scoreSixText: '#B45309',
+  scoreWicket: '#FDECEE',
+  scoreWicketText: tokens.igRed,
+  scoreExtra: tokens.lightElevated,
+  scoreExtraText: tokens.lightTextSecondary,
 
-  // ── Status bar ───────────────────────────────────────────────────────────
+  // Status bar & Overlays
   statusBar: 'dark',
+  shadowColor: 'transparent',
+  overlay: 'rgba(0, 0, 0, 0.45)',
 
-  // ── Shadow ───────────────────────────────────────────────────────────────
-  shadowColor: palette.frost[900],
-
-  // ── Tab Bar ──────────────────────────────────────────────────────────────
-  tabBarBg:        'rgba(255, 255, 255, 0.82)',
-  tabBarBorder:    'rgba(0, 180, 216, 0.15)',
-  centerBtnGradStart: '#00B4D8',
-  centerBtnGradEnd:   '#7B2FF0',
+  // Tab Bar (Flat 49px Instagram bar)
+  tabBarBg: tokens.lightBg,
+  tabBarBorder: tokens.lightBorder,
+  tabIconActive: tokens.lightTextPrimary,
+  tabIconInactive: tokens.lightTextSecondary,
 };
 
 export const darkColors = {
-  // ── Backgrounds ──────────────────────────────────────────────────────────
-  background:      palette.space[900],
-  surface:         palette.space[850],
-  surfaceVariant:  palette.space[800],
-  card:            'rgba(14, 18, 37, 0.78)',
+  // Backgrounds & Surfaces (True OLED Black)
+  background: tokens.darkBg,
+  surface: tokens.darkBg,
+  surfaceElevated: tokens.darkElevated,
+  surfaceVariant: tokens.darkChip,
+  card: tokens.darkBg,
+  sheetBg: tokens.darkElevated,
 
-  // ── Glass ────────────────────────────────────────────────────────────────
-  glassBg:         'rgba(14, 18, 37, 0.65)',
-  glassBorder:     'rgba(0, 240, 255, 0.15)',
-  neonGlow:        palette.neonCyanGlow,
+  // Legacy surface keys mapped cleanly to flat surfaces
+  glassBg: tokens.darkElevated,
+  glassBorder: tokens.darkBorder,
+  neonGlow: 'transparent',
 
-  // ── Gradients ────────────────────────────────────────────────────────────
-  gradientStart:   '#00F0FF',
-  gradientMid:     '#BF5AF2',
-  gradientEnd:     '#FF2D78',
+  // Story Gradient
+  storyRing: tokens.storyRing,
+  gradientStart: tokens.storyRing[0],
+  gradientMid: tokens.storyRing[1],
+  gradientEnd: tokens.storyRing[2],
 
-  // ── Brand ────────────────────────────────────────────────────────────────
-  primary:          palette.neonCyan,
-  primaryLight:     '#66F5FF',
-  primaryDark:      palette.neonCyanDim,
-  primaryContainer: 'rgba(0, 240, 255, 0.10)',
+  // Brand & Actions
+  primary: tokens.igBlue,
+  primaryLight: tokens.igBlueLight,
+  primaryDark: tokens.igBlueDark,
+  primaryContainer: 'rgba(0, 149, 246, 0.16)',
 
-  // ── Accent ───────────────────────────────────────────────────────────────
-  accent:           palette.violet,
-  accentLight:      '#D49AFF',
-  accentDark:       palette.violetDim,
-  accentContainer:  'rgba(191, 90, 242, 0.10)',
+  accent: tokens.igBlue,
+  accentLight: tokens.igBlueLight,
+  accentDark: tokens.igBlueDark,
+  accentContainer: tokens.darkChip,
 
-  // ── Danger (Wicket) ──────────────────────────────────────────────────────
-  danger:           palette.neonRed,
-  dangerLight:      '#FF6B7F',
-  dangerContainer:  'rgba(255, 59, 92, 0.12)',
+  // Semantic Feedback
+  like: tokens.igRed,
+  danger: tokens.igRed,
+  dangerLight: tokens.igRedLight,
+  dangerContainer: 'rgba(237, 73, 86, 0.16)',
+  success: tokens.igGreenDark,
+  warning: tokens.igAmber,
 
-  // ── Feedback ─────────────────────────────────────────────────────────────
-  success:          palette.neonGreen,
-  warning:          palette.neonGold,
+  // Text
+  textPrimary: tokens.darkTextPrimary,
+  textSecondary: tokens.darkTextSecondary,
+  textTertiary: tokens.darkTextTertiary,
+  textDisabled: tokens.darkTextDisabled,
+  textOnPrimary: tokens.white,
+  textOnDanger: tokens.white,
+  textOnAccent: tokens.white,
 
-  // ── Text ─────────────────────────────────────────────────────────────────
-  textPrimary:    palette.space[50],
-  textSecondary:  palette.space[300],
-  textTertiary:   palette.space[500],
-  textDisabled:   palette.space[600],
-  textOnPrimary:  palette.space[900],
-  textOnDanger:   palette.white,
-  textOnAccent:   palette.white,
+  // Hairlines & Borders (0.5px Instagram structural dividers)
+  border: tokens.darkBorder,
+  divider: tokens.darkBorder,
+  hairline: tokens.darkBorder,
 
-  // ── Borders & Dividers ───────────────────────────────────────────────────
-  border:  'rgba(0, 240, 255, 0.10)',
-  divider: palette.space[800],
+  // Chips & Pills
+  chipBg: tokens.darkChip,
+  chipText: tokens.darkTextPrimary,
+  chipActiveBg: tokens.white,
+  chipActiveText: tokens.black,
 
-  // ── Score Buttons ────────────────────────────────────────────────────────
-  scoreDefault:     'rgba(26, 32, 64, 0.80)',
-  scoreDefaultText: palette.space[100],
-  scoreFour:        'rgba(57, 255, 20, 0.12)',
-  scoreFourText:    palette.neonGreen,
-  scoreSix:         'rgba(255, 214, 0, 0.12)',
-  scoreSixText:     palette.neonGold,
-  scoreWicket:      'rgba(255, 59, 92, 0.12)',
-  scoreWicketText:  palette.neonRed,
-  scoreExtra:       'rgba(26, 32, 64, 0.60)',
-  scoreExtraText:   palette.space[300],
+  // Score Buttons (flat, crisp contrast, zero glow)
+  scoreDefault: tokens.darkChip,
+  scoreDefaultText: tokens.darkTextPrimary,
+  scoreFour: 'rgba(52, 199, 89, 0.16)',
+  scoreFourText: tokens.igGreenDark,
+  scoreSix: 'rgba(252, 175, 69, 0.18)',
+  scoreSixText: tokens.igAmber,
+  scoreWicket: 'rgba(237, 73, 86, 0.18)',
+  scoreWicketText: tokens.igRed,
+  scoreExtra: tokens.darkElevated,
+  scoreExtraText: tokens.darkTextSecondary,
 
-  // ── Status bar ───────────────────────────────────────────────────────────
+  // Status bar & Overlays
   statusBar: 'light',
+  shadowColor: 'transparent',
+  overlay: 'rgba(0, 0, 0, 0.72)',
 
-  // ── Shadow ───────────────────────────────────────────────────────────────
-  shadowColor: palette.black,
-
-  // ── Tab Bar ──────────────────────────────────────────────────────────────
-  tabBarBg:        'rgba(10, 14, 26, 0.80)',
-  tabBarBorder:    'rgba(0, 240, 255, 0.12)',
-  centerBtnGradStart: '#00F0FF',
-  centerBtnGradEnd:   '#BF5AF2',
+  // Tab Bar (Flat 49px Instagram OLED bar)
+  tabBarBg: tokens.darkBg,
+  tabBarBorder: tokens.darkBorder,
+  tabIconActive: tokens.darkTextPrimary,
+  tabIconInactive: tokens.darkTextSecondary,
 };

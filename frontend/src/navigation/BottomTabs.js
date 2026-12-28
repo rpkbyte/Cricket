@@ -1,258 +1,172 @@
 import React, { useRef, useEffect } from 'react';
-import { View, StyleSheet, TouchableOpacity, Platform, Animated } from 'react-native';
+import { Animated, View, StyleSheet } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
-import { Feather } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSelector } from 'react-redux';
 import { useTheme } from '~/hooks/useTheme';
 import { SCREENS } from '~/constants';
+import { selectUser } from '~/store/authSlice';
+import { triggerLightHaptic } from '~/utils/haptics';
+import Avatar from '~/components/Avatar';
 
-import { useDispatch, useSelector } from 'react-redux';
-
-// Target Screens
 import HomeScreen from '~/screens/HomeScreen';
-import LiveMatchScreen from '~/screens/LiveMatchScreen';
-import QuickMatchScreen from '~/screens/QuickMatchScreen';
 import HistoryScreen from '~/screens/HistoryScreen';
+import QuickMatchScreen from '~/screens/QuickMatchScreen';
+import LiveMatchScreen from '~/screens/LiveMatchScreen';
 import ProfileScreen from '~/screens/ProfileScreen';
-import NotificationScreen from '~/screens/NotificationScreen';
 
 const Tab = createBottomTabNavigator();
 
-// Custom Center Button for QuickMatch — Neon Glow Ring
-const CustomTabBarButton = ({ children, onPress, colors }) => {
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const glowAnim = useRef(new Animated.Value(0.4)).current;
+/**
+ * Animated icon wrapper providing Instagram-like subtle tap/focus bounce.
+ */
+function BounceTabIcon({ focused, children }) {
+  const scale = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, { toValue: 1.08, duration: 1200, useNativeDriver: true }),
-        Animated.timing(pulseAnim, { toValue: 1, duration: 1200, useNativeDriver: true }),
-      ])
-    ).start();
-
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(glowAnim, { toValue: 0.8, duration: 1500, useNativeDriver: true }),
-        Animated.timing(glowAnim, { toValue: 0.4, duration: 1500, useNativeDriver: true }),
-      ])
-    ).start();
-  }, []);
+    if (focused) {
+      scale.setValue(0.86);
+      Animated.spring(scale, {
+        toValue: 1,
+        friction: 5,
+        tension: 180,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [focused, scale]);
 
   return (
-    <View style={styles.centerButtonWrapper}>
-      {/* Outer neon glow ring */}
-      <Animated.View
-        style={[
-          styles.centerGlowRing,
-          {
-            opacity: glowAnim,
-            borderColor: colors.primary,
-            transform: [{ scale: pulseAnim }],
-          },
-        ]}
-      />
-      <TouchableOpacity
-        style={styles.centerButtonOuter}
-        onPress={onPress}
-        activeOpacity={0.8}
-      >
-        <LinearGradient
-          colors={[colors.centerBtnGradStart, colors.centerBtnGradEnd]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.centerButtonGradient}
-        >
-          {children}
-        </LinearGradient>
-      </TouchableOpacity>
-    </View>
+    <Animated.View style={[styles.iconBox, { transform: [{ scale }] }]}>
+      {children}
+    </Animated.View>
   );
-};
+}
 
+/**
+ * BottomTabs — Exact modern Instagram flat 5-tab bar (49px + safe area bottom, 0.5px hairline top border).
+ */
 function BottomTabs() {
-  const { colors, spacing, isDark } = useTheme();
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const user = useSelector(selectUser);
 
-  const blurTint = isDark ? 'dark' : 'light';
+  const tabBarHeight = 49 + insets.bottom;
 
   return (
     <Tab.Navigator
       initialRouteName={SCREENS.HOME}
+      screenListeners={{
+        tabPress: () => {
+          triggerLightHaptic();
+        },
+      }}
       screenOptions={({ route }) => ({
         headerShown: false,
         tabBarShowLabel: false,
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.textDisabled,
+        tabBarActiveTintColor: colors.tabIconActive,
+        tabBarInactiveTintColor: colors.tabIconInactive,
+        tabBarHideOnKeyboard: true,
         tabBarStyle: {
-          position: 'absolute',
-          bottom: spacing[3],
-          left: spacing[4],
-          right: spacing[4],
-          height: 64,
-          borderRadius: 32,
-          backgroundColor: Platform.OS === 'android' ? colors.tabBarBg : 'transparent',
-          borderTopWidth: 0,
-          borderWidth: 1,
-          borderColor: colors.tabBarBorder,
-          elevation: 12,
-          shadowColor: colors.primary,
-          shadowOffset: { width: 0, height: 4 },
-          shadowOpacity: isDark ? 0.25 : 0.1,
-          shadowRadius: 16,
-          // Ensure icons are vertically centered
-          paddingBottom: 0,
+          height: tabBarHeight,
+          paddingBottom: insets.bottom,
           paddingTop: 0,
+          backgroundColor: colors.tabBarBg,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: colors.tabBarBorder,
+          elevation: 0,
+          shadowOpacity: 0,
         },
-        tabBarBackground: () =>
-          Platform.OS === 'ios' ? (
-            <BlurView
-              tint={blurTint}
-              intensity={90}
-              style={[StyleSheet.absoluteFill, { borderRadius: 32, overflow: 'hidden' }]}
-            />
-          ) : (
-            <View
-              style={[
-                StyleSheet.absoluteFill,
-                {
-                  borderRadius: 32,
-                  backgroundColor: colors.tabBarBg,
-                },
-              ]}
-            />
-          ),
-        tabBarIcon: ({ focused, color, size }) => {
-          let iconName;
-          const unreadCount = useSelector(state => state.notifications.unreadCount);
-
+        tabBarIcon: ({ focused, color }) => {
           if (route.name === SCREENS.HOME) {
-            iconName = 'home';
-          } else if (route.name === SCREENS.LIVE_MATCH) {
-            iconName = 'radio';
-          } else if (route.name === SCREENS.HISTORY) {
-            iconName = 'clock';
-          } else if (route.name === SCREENS.PROFILE) {
-            iconName = 'user';
+            return (
+              <BounceTabIcon focused={focused}>
+                <Ionicons name={focused ? 'home' : 'home-outline'} size={24} color={color} />
+              </BounceTabIcon>
+            );
           }
 
-          const iconSize = focused ? size + 2 : size;
+          if (route.name === SCREENS.EXPLORE) {
+            return (
+              <BounceTabIcon focused={focused}>
+                <Ionicons name={focused ? 'search' : 'search-outline'} size={25} color={color} />
+              </BounceTabIcon>
+            );
+          }
 
-          return (
-            <View style={styles.iconContainer}>
-              <Feather name={iconName} size={iconSize} color={color} />
-              {focused && (
-                <View
-                  style={[
-                    styles.activeIndicator,
-                    {
-                      backgroundColor: colors.primary,
-                      shadowColor: colors.primary,
-                    },
-                  ]}
+          if (route.name === SCREENS.CREATE) {
+            return (
+              <BounceTabIcon focused={focused}>
+                <MaterialCommunityIcons
+                  name={focused ? 'plus-box' : 'plus-box-outline'}
+                  size={25}
+                  color={color}
                 />
-              )}
-            </View>
-          );
+              </BounceTabIcon>
+            );
+          }
+
+          if (route.name === SCREENS.LIVE_TAB) {
+            return (
+              <BounceTabIcon focused={focused}>
+                <MaterialCommunityIcons
+                  name={focused ? 'movie-play' : 'movie-play-outline'}
+                  size={25}
+                  color={color}
+                />
+              </BounceTabIcon>
+            );
+          }
+
+          if (route.name === SCREENS.PROFILE) {
+            return (
+              <BounceTabIcon focused={focused}>
+                {user ? (
+                  <View
+                    style={[
+                      styles.profileRing,
+                      {
+                        borderColor: focused ? colors.tabIconActive : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Avatar uri={user?.avatar} name={user?.name} size={24} />
+                  </View>
+                ) : (
+                  <Ionicons
+                    name={focused ? 'person-circle' : 'person-circle-outline'}
+                    size={26}
+                    color={color}
+                  />
+                )}
+              </BounceTabIcon>
+            );
+          }
+
+          return null;
         },
       })}
     >
-      <Tab.Screen
-        name={SCREENS.HOME}
-        component={HomeScreen}
-      />
-      <Tab.Screen
-        name={SCREENS.LIVE_MATCH}
-        component={LiveMatchScreen}
-      />
-
-      {/* Center Tab */}
-      <Tab.Screen
-        name={SCREENS.QUICK_MATCH}
-        component={QuickMatchScreen}
-        options={{
-          tabBarIcon: () => (
-            <Feather name="plus" size={28} color="#fff" />
-          ),
-          tabBarButton: (props) => (
-            <CustomTabBarButton {...props} colors={colors} />
-          ),
-        }}
-      />
-
-      
-      <Tab.Screen
-        name={SCREENS.HISTORY}
-        component={HistoryScreen}
-      />
-      <Tab.Screen
-        name={SCREENS.PROFILE}
-        component={ProfileScreen}
-      />
+      <Tab.Screen name={SCREENS.HOME} component={HomeScreen} />
+      <Tab.Screen name={SCREENS.EXPLORE} component={HistoryScreen} />
+      <Tab.Screen name={SCREENS.CREATE} component={QuickMatchScreen} />
+      <Tab.Screen name={SCREENS.LIVE_TAB} component={LiveMatchScreen} />
+      <Tab.Screen name={SCREENS.PROFILE} component={ProfileScreen} />
     </Tab.Navigator>
   );
 }
 
 const styles = StyleSheet.create({
-  centerButtonWrapper: {
-    top: -22,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  centerGlowRing: {
-    position: 'absolute',
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    borderWidth: 2,
-  },
-  centerButtonOuter: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    overflow: 'hidden',
-    elevation: 10,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 12,
-  },
-  centerButtonGradient: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  iconContainer: {
+  iconBox: {
     alignItems: 'center',
     justifyContent: 'center',
+    width: 44,
+    height: 44,
   },
-  activeIndicator: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-    marginTop: 4,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.8,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  badge: {
-    position: 'absolute',
-    top: -4,
-    right: -6,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 1,
-  },
-  badgeText: {
-    color: '#fff',
-    fontSize: 10,
-    fontWeight: 'bold',
-    paddingHorizontal: 2,
+  profileRing: {
+    padding: 1.5,
+    borderRadius: 16,
+    borderWidth: 1.5,
   },
 });
 

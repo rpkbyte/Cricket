@@ -11,7 +11,16 @@ const notificationSchema = new mongoose.Schema(
     type: {
       type: String,
       required: true,
-      enum: ['player_invite', 'invite_response', 'scorer_request', 'scorer_response', 'info'],
+      enum: [
+        'player_invite',
+        'invite_response',
+        'scorer_request',
+        'scorer_response',
+        'match_like',
+        'match_comment',
+        'follow',
+        'info',
+      ],
     },
     title: {
       type: String,

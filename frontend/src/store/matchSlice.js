@@ -143,6 +143,149 @@ export const takeBreakThunk = createAsyncThunk('match/takeBreak', async (matchId
   }
 });
 
+const MATCH_SYNC_FULFILLED_TYPES = new Set([
+  createMatchThunk.fulfilled.type,
+  fetchMatchThunk.fulfilled.type,
+  startMatchThunk.fulfilled.type,
+  addBallThunk.fulfilled.type,
+  replacePlayerThunk.fulfilled.type,
+  scorerResponseThunk.fulfilled.type,
+  setCurrentPlayersThunk.fulfilled.type,
+  startSecondInningsThunk.fulfilled.type,
+  takeBreakThunk.fulfilled.type,
+]);
+
+/**
+ * Format a single ball entry into its display pill label (e.g. '4', 'W', '2WD', '1NB', '1B', '2LB').
+ */
+const formatBallLabel = (ball) => {
+  if (!ball) return '';
+  if (ball.wicket) return 'W';
+  const totalRuns = (ball.runs || 0) + (ball.extraRuns || 0);
+  if (ball.extra === 'wide') return totalRuns > 0 ? `${totalRuns}WD` : 'WD';
+  if (ball.extra === 'noBall') return totalRuns > 0 ? `${totalRuns}NB` : 'NB';
+  if (ball.extra === 'bye') return totalRuns > 0 ? `${totalRuns}B` : 'B';
+  if (ball.extra === 'legBye') return totalRuns > 0 ? `${totalRuns}LB` : 'LB';
+  return String(totalRuns);
+};
+
+/**
+ * Resolve active batting team index (0 or 1) from match metadata, falling back to toss + innings.
+ */
+const resolveBattingTeamIndex = (matchData) => {
+  if (matchData.battingTeamIndex === 0 || matchData.battingTeamIndex === 1) {
+    return matchData.battingTeamIndex;
+  }
+  if (matchData.battingTeam === 'teamA' || matchData.battingTeam === 0) return 0;
+  if (matchData.battingTeam === 'teamB' || matchData.battingTeam === 1) return 1;
+  if (typeof matchData.battingTeam === 'string' && Array.isArray(matchData.teams)) {
+    const idx = matchData.teams.findIndex((t) => t?.name === matchData.battingTeam);
+    if (idx === 0 || idx === 1) return idx;
+  }
+
+  const innings = matchData.innings || 1;
+  let firstBattingIdx = 0;
+  const tossWinner = matchData.toss?.winner;
+  const tossDecision = matchData.toss?.decision;
+  if (tossWinner && tossDecision && Array.isArray(matchData.teams) && matchData.teams.length >= 2) {
+    const isWinnerBatting = tossDecision === 'bat';
+    if (matchData.teams[0]?.name === tossWinner) {
+      firstBattingIdx = isWinnerBatting ? 0 : 1;
+    } else if (matchData.teams[1]?.name === tossWinner) {
+      firstBattingIdx = isWinnerBatting ? 1 : 0;
+    }
+  }
+
+  return innings === 2 ? (firstBattingIdx === 0 ? 1 : 0) : firstBattingIdx;
+};
+
+/**
+ * Synchronize match slice state from a backend match document (API response or Socket.IO payload).
+ */
+const syncMatchState = (state, matchData) => {
+  if (!matchData?.matchId) return;
+
+  state.currentMatch = matchData;
+  if (state.currentMatch.current) {
+    state.currentMatch.current.freeHit = Boolean(matchData.current?.freeHit);
+  }
+
+  const innings = matchData.innings || 1;
+  const battingIdx = resolveBattingTeamIndex(matchData);
+  const battingKey = battingIdx === 1 ? 'teamB' : 'teamA';
+  const bowlingKey = battingIdx === 1 ? 'teamA' : 'teamB';
+
+  state.battingTeam = battingKey;
+  state.currentInnings = innings;
+  state.status = matchData.status || 'waiting';
+  state.target = matchData.target ?? null;
+
+  if (Array.isArray(matchData.teams)) {
+    if (matchData.teams[0]) {
+      state.score.teamA.name = matchData.teams[0].name || '';
+      if (matchData.teams[0].shortName !== undefined) {
+        state.score.teamA.shortName = matchData.teams[0].shortName || '';
+      }
+    }
+    if (matchData.teams[1]) {
+      state.score.teamB.name = matchData.teams[1].name || '';
+      if (matchData.teams[1].shortName !== undefined) {
+        state.score.teamB.shortName = matchData.teams[1].shortName || '';
+      }
+    }
+  }
+
+  if (matchData.score) {
+    state.score[battingKey].runs = matchData.score.runs || 0;
+    state.score[battingKey].wickets = matchData.score.wickets || 0;
+    state.score[battingKey].balls = matchData.score.balls || 0;
+    state.score[battingKey].overs = matchData.score.overs || 0;
+  } else {
+    state.score[battingKey].runs = 0;
+    state.score[battingKey].wickets = 0;
+    state.score[battingKey].balls = 0;
+    state.score[battingKey].overs = 0;
+  }
+
+  const pastInningsList = Array.isArray(matchData.pastInnings) ? matchData.pastInnings : [];
+  const firstInnings = pastInningsList.find((p) => p.innings === 1) || pastInningsList[0];
+  if (innings === 2 && firstInnings) {
+    state.score[bowlingKey].runs = firstInnings.runs || 0;
+    state.score[bowlingKey].wickets = firstInnings.wickets || 0;
+    state.score[bowlingKey].balls = firstInnings.balls || 0;
+    state.score[bowlingKey].overs = firstInnings.overs || 0;
+  } else {
+    state.score[bowlingKey].runs = 0;
+    state.score[bowlingKey].wickets = 0;
+    state.score[bowlingKey].balls = 0;
+    state.score[bowlingKey].overs = 0;
+  }
+
+  if (Array.isArray(matchData.currentOver)) {
+    state.currentOver = matchData.currentOver;
+  } else if (Array.isArray(matchData.balls)) {
+    const inningsBalls = matchData.balls.filter((b) => (b.innings || 1) === innings);
+    if (inningsBalls.length === 0) {
+      state.currentOver = [];
+    } else {
+      const lastBall = inningsBalls[inningsBalls.length - 1];
+      const overJustCompleted =
+        matchData.score?.balls === 0 &&
+        (typeof matchData.score?.overs !== 'number' || lastBall.over !== matchData.score.overs);
+      if (overJustCompleted) {
+        state.currentOver = [];
+      } else {
+        const currentOverNumber = lastBall.over;
+        state.currentOver = inningsBalls
+          .filter((b) => b.over === currentOverNumber)
+          .map(formatBallLabel);
+      }
+    }
+  } else {
+    state.currentOver = [];
+  }
+};
+
 const matchSlice = createSlice({
   name: 'match',
   initialState,
@@ -211,41 +354,7 @@ const matchSlice = createSlice({
 
     // Handle updates from socket
     setMatchFromSocket: (state, action) => {
-      const matchData = action.payload;
-      if (!matchData?.matchId) return;
-
-      state.currentMatch = matchData;
-      
-      if (matchData.teams && matchData.teams.length > 0) {
-        state.score.teamA.name = matchData.teams[0]?.name || '';
-        state.score.teamB.name = matchData.teams[1]?.name || '';
-      }
-
-      if (matchData.score) {
-        state.score.teamA.runs = matchData.score.runs || 0;
-        state.score.teamA.wickets = matchData.score.wickets || 0;
-        state.score.teamA.balls = matchData.score.balls || 0;
-        state.score.teamA.overs = matchData.score.overs || 0;
-      }
-
-      if (matchData.current && state.currentMatch) {
-        state.currentMatch.current = {
-          ...state.currentMatch.current,
-          freeHit: matchData.current.freeHit || false
-        };
-      }
-      
-      if (matchData.balls && matchData.balls.length > 0) {
-        const currentOverNumber = matchData.balls[matchData.balls.length - 1].over;
-        state.currentOver = matchData.balls
-          .filter(b => b.over === currentOverNumber)
-          .map(b => {
-            if (b.wicket) return 'W';
-            if (b.extra === 'wide') return (b.runs || '') + 'WD';
-            if (b.extra === 'noBall') return (b.runs || '') + 'NB';
-            return String(b.runs);
-          });
-      }
+      syncMatchState(state, action.payload);
     },
 
     // Reset full match state
@@ -283,39 +392,10 @@ const matchSlice = createSlice({
         (action) => action.type.startsWith('match/') && action.type.endsWith('/fulfilled'),
         (state, action) => {
           state.isLoading = false;
+          if (!MATCH_SYNC_FULFILLED_TYPES.has(action.type)) return;
           // Support accessing standard res.data (if interceptor wrapped)
-          const matchData = action.payload?.data || action.payload; 
-          
-          if (matchData?.matchId) {
-            state.currentMatch = matchData;
-            
-            // Map backend simple `score` field to `score.teamA` (since currently single innings is supported)
-            if (matchData.teams && matchData.teams.length > 0) {
-              state.score.teamA.name = matchData.teams[0]?.name || '';
-              state.score.teamB.name = matchData.teams[1]?.name || '';
-            }
-
-            if (matchData.score) {
-              state.score.teamA.runs = matchData.score.runs || 0;
-              state.score.teamA.wickets = matchData.score.wickets || 0;
-              state.score.teamA.balls = matchData.score.balls || 0;
-              state.score.teamA.overs = matchData.score.overs || 0;
-            }
-            
-            if (matchData.balls) {
-               // Update currentOver by taking the most recent ball's over and finding all balls in that over
-               if (matchData.balls.length > 0) {
-                 const currentOverNumber = matchData.balls[matchData.balls.length - 1].over;
-                 state.currentOver = matchData.balls.filter(b => b.over === currentOverNumber).map(b => {
-                    if (b.wicket) return 'W';
-                    if (b.extra === 'wide') return (b.runs || '') + 'WD';
-                    if (b.extra === 'noBall') return (b.runs || '') + 'NB';
-                    return String(b.runs);
-                  });
-
-               }
-            }
-          }
+          const matchData = action.payload?.data || action.payload;
+          syncMatchState(state, matchData);
         }
       );
   },

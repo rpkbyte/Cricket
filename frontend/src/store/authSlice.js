@@ -6,6 +6,8 @@ import { createSlice } from '@reduxjs/toolkit';
 const initialState = {
   user: null,
   playerProfile: null,
+  followersCount: 0,
+  followingCount: 0,
   token: null,
   isLoggedIn: false,
   isLoading: false,
@@ -17,20 +19,36 @@ const authSlice = createSlice({
   initialState,
   reducers: {
     setAuth: (state, action) => {
-      state.user = action.payload.user;
-      state.token = action.payload.token;
-      state.playerProfile = action.payload.playerProfile || null;
-      state.isLoggedIn = !!action.payload.token;
+      state.user = action.payload?.user || null;
+      state.token = action.payload?.token || null;
+      state.playerProfile = action.payload?.playerProfile || null;
+      if (typeof action.payload?.followersCount === 'number') {
+        state.followersCount = action.payload.followersCount;
+      }
+      if (typeof action.payload?.followingCount === 'number') {
+        state.followingCount = action.payload.followingCount;
+      }
+      state.isLoggedIn = !!action.payload?.token;
       state.error = null;
     },
     setPlayerProfile: (state, action) => {
       state.playerProfile = action.payload;
     },
+    setFollowCounts: (state, action) => {
+      if (typeof action.payload?.followersCount === 'number') {
+        state.followersCount = action.payload.followersCount;
+      }
+      if (typeof action.payload?.followingCount === 'number') {
+        state.followingCount = action.payload.followingCount;
+      }
+    },
     loginSuccess: (state, action) => {
-      state.user = action.payload.user;
-      state.token = action.payload.token;
-      state.playerProfile = action.payload.playerProfile || null;
-      state.isLoggedIn = true;
+      state.user = action.payload?.user || null;
+      state.token = action.payload?.token || null;
+      state.playerProfile = action.payload?.playerProfile || null;
+      state.followersCount = action.payload?.followersCount ?? state.followersCount ?? 0;
+      state.followingCount = action.payload?.followingCount ?? state.followingCount ?? 0;
+      state.isLoggedIn = !!action.payload?.token;
       state.isLoading = false;
       state.error = null;
     },
@@ -38,6 +56,8 @@ const authSlice = createSlice({
       state.user = null;
       state.token = null;
       state.playerProfile = null;
+      state.followersCount = 0;
+      state.followingCount = 0;
       state.isLoggedIn = false;
       state.isLoading = false;
       state.error = null;
@@ -58,6 +78,7 @@ const authSlice = createSlice({
 export const {
   setAuth,
   setPlayerProfile,
+  setFollowCounts,
   loginSuccess,
   logout,
   setLoading,
@@ -68,6 +89,8 @@ export const {
 // Selectors
 export const selectUser = (state) => state.auth.user;
 export const selectPlayerProfile = (state) => state.auth.playerProfile;
+export const selectFollowersCount = (state) => state.auth.followersCount;
+export const selectFollowingCount = (state) => state.auth.followingCount;
 export const selectToken = (state) => state.auth.token;
 export const selectIsLoggedIn = (state) => state.auth.isLoggedIn;
 export const selectAuthLoading = (state) => state.auth.isLoading;

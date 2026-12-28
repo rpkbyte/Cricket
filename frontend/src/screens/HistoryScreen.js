@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -6,553 +6,646 @@ import {
   StatusBar,
   FlatList,
   TouchableOpacity,
+  TextInput,
   ActivityIndicator,
   RefreshControl,
   Dimensions,
+  ScrollView,
   Alert,
-  ScrollView
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import { LinearGradient } from 'expo-linear-gradient';
-
-import { useTheme } from '~/hooks/useTheme';
-import Header from '~/components/Header';
-import { userApi, matchApi } from '~/services/api';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSelector } from 'react-redux';
 
-const { width } = Dimensions.get('window');
+import { useTheme } from '~/hooks/useTheme';
+import { userApi, matchApi, playerApi } from '~/services/api';
+import { SCREENS } from '~/constants';
+import { selectUser, selectIsLoggedIn } from '~/store/authSlice';
+import Avatar from '~/components/Avatar';
+import MatchOptionsSheetModal from '~/components/MatchOptionsSheetModal';
+import { toHandle } from '~/utils/helpers';
+import { triggerLightHaptic } from '~/utils/haptics';
 
-const FILTER_TABS = [
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const GRID_GAP = 1.5;
+const TILE_WIDTH = (SCREEN_WIDTH - GRID_GAP * 2) / 3;
+const TILE_HEIGHT = Math.round(TILE_WIDTH * 1.28); // modern Instagram 3:4 grid tile
+
+const CATEGORY_CHIPS = [
   { id: 'all', label: 'All' },
-  { id: 'public', label: 'Public' },
-  { id: 'player', label: 'Played' },
-  { id: 'scorer', label: 'Scored' },
-  { id: 'creator', label: 'Created' },
+  { id: 'live', label: 'Live' },
+  { id: 't20', label: 'T20' },
+  { id: 'players', label: 'Players' },
+  { id: 'completed', label: 'Completed' },
+  { id: 'played', label: 'Played' },
+  { id: 'scored', label: 'Scored' },
+  { id: 'created', label: 'Created' },
 ];
 
+/**
+ * HistoryScreen (Tab 2 — Explore / Search)
+ * Instagram Explore pattern: sticky 36px rounded search bar, category chips,
+ * tight 3-column 3:4 grid (1.5px gap) for matches, and real player search/follow directory.
+ */
 function HistoryScreen() {
-  const { colors, spacing, borderRadius, isDark } = useTheme();
+  const { colors, isDark } = useTheme();
   const navigation = useNavigation();
-  const styles = createStyles(colors, spacing, borderRadius, isDark);
-  const currentUser = useSelector(state => state.auth.user);
+  const insets = useSafeAreaInsets();
+  const currentUser = useSelector(selectUser);
+  const isLoggedIn = useSelector(selectIsLoggedIn);
 
-  const [matches, setMatches] = useState([]);
+  const styles = useMemo(() => createStyles(colors, insets), [colors, insets]);
+
+  const [myMatches, setMyMatches] = useState([]);
   const [publicMatches, setPublicMatches] = useState([]);
+  const [players, setPlayers] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState('all');
-  const [error, setError] = useState(null);
+  const [playersLoading, setPlayersLoading] = useState(false);
+  const [optionsMatch, setOptionsMatch] = useState(null);
 
-  useEffect(() => {
-    fetchAllMatches();
-  }, []);
+  const fetchAllMatches = useCallback(
+    async (showLoader = true) => {
+      if (showLoader) setIsLoading(true);
+      try {
+        const requests = [matchApi.getMatches({ limit: 45 })];
+        if (isLoggedIn) {
+          requests.push(userApi.getMatchHistory());
+        }
+        const [publicRes, historyRes] = await Promise.all(requests);
 
-  const fetchAllMatches = async (showLoading = true) => {
-    if (showLoading) setIsLoading(true);
-    setError(null);
-    try {
-      const [historyRes, publicRes] = await Promise.all([
-        userApi.getMatchHistory(),
-        matchApi.getMatches()
-      ]);
-
-      if (historyRes.success) {
-        setMatches(historyRes.data);
+        if (publicRes?.success) {
+          setPublicMatches(publicRes.data?.matches || []);
+        }
+        if (historyRes?.success) {
+          setMyMatches(historyRes.data || []);
+        } else if (!isLoggedIn) {
+          setMyMatches([]);
+        }
+      } catch (err) {
+        console.warn('[Explore] Error fetching matches:', err?.message);
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
       }
-      if (publicRes.success) {
-        setPublicMatches(publicRes.data.matches);
+    },
+    [isLoggedIn]
+  );
+
+  const fetchPlayers = useCallback(async (q = '') => {
+    setPlayersLoading(true);
+    try {
+      const res = await playerApi.explorePlayers(q);
+      if (res?.success) {
+        setPlayers(res.data || []);
       }
     } catch (err) {
-      console.error('[History] Error fetching matches:', err);
-      setError('Failed to load matches. Please try again.');
+      console.warn('[Explore] Error fetching players:', err?.message);
     } finally {
-      if (showLoading) setIsLoading(false);
+      setPlayersLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchAllMatches(true);
+  }, [fetchAllMatches]);
+
+  useEffect(() => {
+    if (activeCategory === 'players' || searchQuery.trim().length >= 2) {
+      const timer = setTimeout(() => {
+        fetchPlayers(searchQuery.trim());
+      }, 250);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [activeCategory, searchQuery, fetchPlayers]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
-    await fetchAllMatches(false);
-    setIsRefreshing(false);
-  };
-
-  const handleRequestScorer = async (matchId) => {
-    try {
-      const response = await matchApi.requestScorer(matchId);
-      if (response.success) {
-        Alert.alert('Success', 'Scorer request sent to the match owner!');
-        fetchAllMatches(false);
-      } else {
-        Alert.alert('Error', response.message || 'Failed to send request');
-      }
-    } catch (err) {
-      Alert.alert('Error', err.message || 'Something went wrong');
+    if (activeCategory === 'players') {
+      await fetchPlayers(searchQuery.trim());
+      setIsRefreshing(false);
+    } else {
+      await fetchAllMatches(false);
     }
   };
 
-  const handleDeleteMatch = async (matchId) => {
-    Alert.alert(
-      'Delete Match',
-      'Are you sure you want to delete this match? This action cannot be undone.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { 
-          text: 'Delete', 
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const response = await matchApi.deleteMatch(matchId);
-              if (response.success) {
-                Alert.alert('Success', 'Match deleted successfully');
-                fetchAllMatches(false);
-              } else {
-                Alert.alert('Error', response.message || 'Failed to delete match');
-              }
-            } catch (err) {
-              Alert.alert('Error', err.message || 'Something went wrong');
-            }
-          }
-        }
-      ]
-    );
+  const handleToggleFollow = async (targetUserId) => {
+    if (!isLoggedIn) {
+      Alert.alert('Sign in required', 'Sign in on the Profile tab to follow players.');
+      return;
+    }
+    try {
+      const res = await userApi.toggleFollow(targetUserId);
+      if (res?.success) {
+        setPlayers((prev) =>
+          prev.map((p) => {
+            const uid = p.userId?._id || p.userId;
+            if (uid?.toString() !== targetUserId.toString()) return p;
+            return {
+              ...p,
+              isFollowing: res.data.following,
+              followersCount: res.data.followersCount,
+            };
+          })
+        );
+      }
+    } catch (err) {
+      Alert.alert('Error', err?.message || 'Could not update follow status');
+    }
   };
 
-  const combinedMatches = useMemo(() => {
+  const handleDeleteMatch = (match) => {
+    Alert.alert('Delete Match', `Delete ${match.matchId}?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            const res = await matchApi.deleteMatch(match.matchId);
+            if (res?.success) {
+              fetchAllMatches(false);
+            }
+          } catch (err) {
+            Alert.alert('Error', err?.message || 'Could not delete match');
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleRequestScorer = async (match) => {
+    try {
+      const res = await matchApi.requestScorer(match.matchId);
+      if (res?.success) {
+        Alert.alert('Success', 'Scorer request sent to the match owner.');
+        fetchAllMatches(false);
+      }
+    } catch (err) {
+      Alert.alert('Error', err?.message || 'Failed to send scorer request');
+    }
+  };
+
+  const filteredMatches = useMemo(() => {
     const map = new Map();
-    // Add history matches first (they have performance data)
-    matches.forEach(m => map.set(m.matchId, m));
-    // Add public matches if not already present
-    publicMatches.forEach(m => {
-      if (!map.has(m.matchId)) {
-        map.set(m.matchId, m);
-      }
-    });
-    
-    let result = Array.from(map.values());
-    result.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-    if (activeTab === 'all') return result;
-    if (activeTab === 'public') return result.filter(m => m.isPublic);
-    return result.filter(match => match.roles && match.roles.includes(activeTab));
-  }, [matches, publicMatches, activeTab]);
-
-  const bestPerformance = useMemo(() => {
-    if (!matches.length) return null;
-    let bestRunsMatch = null;
-    let bestWicketsMatch = null;
-
-    matches.forEach(m => {
-      if (m.performance) {
-        if (!bestRunsMatch || (m.performance.runs > (bestRunsMatch.performance?.runs || 0))) {
-          bestRunsMatch = m;
-        }
-        if (!bestWicketsMatch || (m.performance.wickets > (bestWicketsMatch.performance?.wickets || 0))) {
-          bestWicketsMatch = m;
-        }
-      }
+    myMatches.forEach((m) => map.set(m.matchId, m));
+    publicMatches.forEach((m) => {
+      if (!map.has(m.matchId)) map.set(m.matchId, m);
     });
 
-    return { bestRunsMatch, bestWicketsMatch };
-  }, [matches]);
+    let list = Array.from(map.values()).sort(
+      (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+    );
 
-  const renderFilterTabs = () => (
-    <View style={styles.tabsContainer}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        {FILTER_TABS.map(tab => (
-          <TouchableOpacity
-            key={tab.id}
-            style={[
-              styles.tab,
-              activeTab === tab.id && { backgroundColor: colors.primary }
-            ]}
-            onPress={() => setActiveTab(tab.id)}
-          >
-            <Text style={[
-              styles.tabLabel,
-              { color: activeTab === tab.id ? colors.textOnPrimary : colors.textSecondary }
-            ]}>
-              {tab.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-    </View>
-  );
+    if (activeCategory === 'live') {
+      list = list.filter((m) => m.status === 'live' || m.status === 'break');
+    } else if (activeCategory === 't20') {
+      list = list.filter((m) => (m.format || '').toUpperCase() === 'T20');
+    } else if (activeCategory === 'completed') {
+      list = list.filter((m) => m.status === 'completed');
+    } else if (activeCategory === 'played') {
+      list = list.filter((m) => m.roles?.includes('player'));
+    } else if (activeCategory === 'scored') {
+      list = list.filter((m) => m.roles?.includes('scorer'));
+    } else if (activeCategory === 'created') {
+      list = list.filter((m) => m.roles?.includes('creator'));
+    }
 
-  const renderMatchCard = ({ item }) => {
-    const isBestRuns = bestPerformance?.bestRunsMatch?._id === item._id && (item.performance?.runs || 0) > 0;
-    const isBestWickets = bestPerformance?.bestWicketsMatch?._id === item._id && (item.performance?.wickets || 0) > 0;
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((m) => {
+        const teamA = (m.teams?.[0]?.name || '').toLowerCase();
+        const teamB = (m.teams?.[1]?.name || '').toLowerCase();
+        const id = (m.matchId || '').toLowerCase();
+        const host = (m.createdByUserId?.name || '').toLowerCase();
+        const fmt = (m.format || '').toLowerCase();
+        return (
+          teamA.includes(q) ||
+          teamB.includes(q) ||
+          id.includes(q) ||
+          host.includes(q) ||
+          fmt.includes(q)
+        );
+      });
+    }
 
-    const isOwner = item.createdByUserId?._id === currentUser?._id || item.createdByUserId === currentUser?._id;
-    const isScorer = item.scorers?.some(s => (s._id || s) === currentUser?._id);
-    const hasRequested = item.scorerRequests?.some(r => (r.userId?._id || r.userId) === currentUser?._id);
+    return list;
+  }, [myMatches, publicMatches, activeCategory, searchQuery]);
+
+  const initials = (name) => (name || '?').trim().substring(0, 3).toUpperCase();
+
+  const renderGridTile = ({ item }) => {
+    const teamA = item.teams?.[0]?.name || 'Team A';
+    const teamB = item.teams?.[1]?.name || 'Team B';
+    const isLive = item.status === 'live';
+    const isCompleted = item.status === 'completed';
+    const runs = item.score?.runs ?? 0;
+    const wickets = item.score?.wickets ?? 0;
+    const overs = `${item.score?.overs ?? 0}.${item.score?.balls ?? 0}`;
 
     return (
-      <TouchableOpacity 
-        style={styles.matchCard}
-        onPress={() => navigation.navigate('LiveMatch', { matchId: item.matchId })}
+      <TouchableOpacity
+        style={styles.gridTile}
+        activeOpacity={0.82}
+        onPress={() => {
+          triggerLightHaptic();
+          navigation.navigate(SCREENS.LIVE_MATCH, { matchId: item.matchId });
+        }}
+        onLongPress={() => {
+          triggerLightHaptic();
+          setOptionsMatch(item);
+        }}
       >
-        <View style={styles.cardHeader}>
-          <View>
-            <Text style={styles.matchTitle}>{item.matchId}</Text>
-            <Text style={styles.matchOwner}>Owner: {item.createdByUserId?.name || 'Unknown'}</Text>
-            <Text style={styles.matchStatus}>
-              Status: {(item.status === 'completed' && (item.innings === 1 || !item.innings)) ? 'INNINGS BREAK' : item.status?.toUpperCase()}
-            </Text>
-          </View>
-          <View style={styles.rolesContainer}>
-            {item.roles?.map(role => (
-              <View key={role} style={[styles.roleBadge, { backgroundColor: colors.surfaceVariant }]}>
-                <Text style={[styles.roleText, { color: colors.primary }]}>
-                  {role.charAt(0).toUpperCase() + role.slice(1)}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {item.performance && (
-          <View style={styles.performanceRow}>
-            <View style={styles.perfItem}>
-              <Text style={styles.perfLabel}>Runs</Text>
-              <View style={styles.perfValueContainer}>
-                <Text style={styles.perfValue}>{item.performance.runs}</Text>
-                {isBestRuns && <Text style={styles.highlightIcon}>🔥</Text>}
-              </View>
-            </View>
-            <View style={styles.perfDivider} />
-            <View style={styles.perfItem}>
-              <Text style={styles.perfLabel}>Wickets</Text>
-              <View style={styles.perfValueContainer}>
-                <Text style={styles.perfValue}>{item.performance.wickets}</Text>
-                {isBestWickets && <Text style={styles.highlightIcon}>🎯</Text>}
-              </View>
-            </View>
-            <View style={styles.perfDivider} />
-            <View style={styles.perfItem}>
-              <Text style={styles.perfLabel}>S/R</Text>
-              <Text style={styles.perfValue}>
-                {item.performance.balls > 0 
-                  ? ((item.performance.runs / item.performance.balls) * 100).toFixed(1) 
-                  : '0.0'}
-              </Text>
-            </View>
-          </View>
-        )}
-
-        <View style={styles.cardFooter}>
-          {!isOwner && !isScorer && item.status !== 'completed' && (
-            <TouchableOpacity 
-              style={[styles.scorerRequestBtn, hasRequested && styles.scorerRequestBtnDisabled]}
-              onPress={() => !hasRequested && handleRequestScorer(item.matchId)}
-              disabled={hasRequested}
-            >
-              <Text style={styles.scorerRequestText}>
-                {hasRequested ? 'Request Pending' : 'Request to Score'}
-              </Text>
-            </TouchableOpacity>
+        <View style={styles.tileTopRow}>
+          {isLive ? (
+            <View style={[styles.liveDot, { backgroundColor: colors.danger }]} />
+          ) : (
+            <Text style={styles.tileFormat}>{(item.format || 'T20').toUpperCase()}</Text>
           )}
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            {isOwner && (
-              <TouchableOpacity 
-                style={[styles.deleteBtn, { marginRight: 12 }]}
-                onPress={() => handleDeleteMatch(item.matchId)}
-              >
-                <Ionicons name="trash-outline" size={20} color={colors.danger} />
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity 
-              style={{ flexDirection: 'row', alignItems: 'center' }}
-              onPress={() => navigation.navigate('LiveMatch', { matchId: item.matchId })}
-            >
-              <Text style={styles.viewDetailsText}>View Match</Text>
-              <Ionicons name="chevron-forward" size={14} color={colors.primary} />
-            </TouchableOpacity>
-          </View>
+          {item.performance && (
+            <Text style={styles.tilePerfBadge}>
+              {item.performance.runs}R • {item.performance.wickets}W
+            </Text>
+          )}
         </View>
+
+        <View style={styles.tileCenter}>
+          <Text style={styles.tileMatchup} numberOfLines={1}>
+            {initials(teamA)} v {initials(teamB)}
+          </Text>
+          <Text style={styles.tileScore}>
+            {isLive || isCompleted || item.status === 'break'
+              ? `${runs}/${wickets}`
+              : 'WAIT'}
+          </Text>
+          <Text style={styles.tileOvers} numberOfLines={1}>
+            {isLive || isCompleted || item.status === 'break'
+              ? `${overs} Ov`
+              : `${item.overs || 20} Ov`}
+          </Text>
+        </View>
+
+        <Text style={styles.tileFooter} numberOfLines={1}>
+          {teamA}
+        </Text>
       </TouchableOpacity>
     );
   };
 
-  const renderEmptyState = () => (
-    <View style={styles.emptyContainer}>
-      <View style={styles.emptyIllustration}>
-        <Text style={styles.emptyEmoji}>🏏</Text>
-      </View>
-      <Text style={styles.emptyTitle}>No matches yet</Text>
-      <Text style={styles.emptySubtitle}>
-        Matches you create or join will appear here. Public matches are also shown.
-      </Text>
-      <TouchableOpacity 
-        style={[styles.ctaButton, { backgroundColor: colors.primary }]}
-        onPress={() => navigation.navigate('Home')}
+  const renderPlayerRow = ({ item }) => {
+    const uid = item.userId?._id || item.userId;
+    const name = item.userId?.name || item.displayName;
+    const avatar = item.userId?.avatar || null;
+    const isMe = currentUser?._id && uid?.toString() === currentUser._id.toString();
+
+    return (
+      <TouchableOpacity
+        style={styles.playerRow}
+        activeOpacity={0.75}
+        onPress={() => {
+          if (isMe) {
+            navigation.navigate(SCREENS.PROFILE);
+          } else if (uid) {
+            navigation.navigate(SCREENS.USER_PROFILE, {
+              userId: uid,
+              name,
+              avatar,
+            });
+          }
+        }}
       >
-        <Text style={[styles.ctaButtonText, { color: colors.textOnPrimary }]}>Back to Home</Text>
+        <Avatar uri={avatar} name={item.displayName || name} size={46} />
+        <View style={styles.playerInfo}>
+          <Text style={styles.playerHandle}>{toHandle(item.displayName || name)}</Text>
+          <Text style={styles.playerSub} numberOfLines={1}>
+            {name} • {(item.role || 'allrounder').toUpperCase()} • {item.stats?.totalRuns || 0}R /{' '}
+            {item.stats?.totalWickets || 0}W
+          </Text>
+        </View>
+        {!isMe && uid && (
+          <TouchableOpacity
+            style={[
+              styles.followBtn,
+              item.isFollowing ? styles.followingBtn : styles.followPrimaryBtn,
+            ]}
+            onPress={() => handleToggleFollow(uid)}
+          >
+            <Text
+              style={[
+                styles.followBtnText,
+                { color: item.isFollowing ? colors.textPrimary : '#FFFFFF' },
+              ]}
+            >
+              {item.isFollowing ? 'Following' : 'Follow'}
+            </Text>
+          </TouchableOpacity>
+        )}
       </TouchableOpacity>
-    </View>
-  );
+    );
+  };
+
+  const isPlayersTab = activeCategory === 'players';
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+    <View style={styles.screen}>
       <StatusBar
         barStyle={isDark ? 'light-content' : 'dark-content'}
-        backgroundColor="transparent"
-        translucent
+        backgroundColor={colors.background}
       />
-      <Header title="Match Explorer" showNotification />
-      
-      <View style={styles.container}>
-        {renderFilterTabs()}
 
-        {isLoading && !isRefreshing ? (
-          <View style={styles.centerContainer}>
-            <ActivityIndicator size="large" color={colors.primary} />
-          </View>
-        ) : error ? (
-          <View style={styles.centerContainer}>
-            <Ionicons name="alert-circle-outline" size={60} color={colors.danger} />
-            <Text style={[styles.errorTitle, { color: colors.textPrimary }]}>Oops!</Text>
-            <Text style={[styles.errorSubtitle, { color: colors.textSecondary }]}>{error}</Text>
-            <TouchableOpacity 
-              style={[styles.ctaButton, { backgroundColor: colors.primary, marginTop: 24 }]}
-              onPress={() => fetchAllMatches(true)}
-            >
-              <Text style={[styles.ctaButtonText, { color: colors.textOnPrimary }]}>Retry</Text>
+      {/* Sticky Search Header + Category Chips */}
+      <View style={styles.stickyHeader}>
+        <View style={styles.searchPill}>
+          <Ionicons name="search" size={18} color={colors.textSecondary} />
+          <TextInput
+            style={styles.searchInput}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search matches, teams, players"
+            placeholderTextColor={colors.textSecondary}
+            returnKeyType="search"
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Ionicons name="close-circle" size={18} color={colors.textSecondary} />
             </TouchableOpacity>
+          )}
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipsScroll}
+        >
+          {CATEGORY_CHIPS.map((chip) => {
+            const active = activeCategory === chip.id;
+            return (
+              <TouchableOpacity
+                key={chip.id}
+                style={[
+                  styles.chip,
+                  active && { backgroundColor: colors.chipActiveBg },
+                ]}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setActiveCategory(chip.id);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.chipText,
+                    active && { color: colors.chipActiveText },
+                  ]}
+                >
+                  {chip.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      {/* Body */}
+      {isPlayersTab ? (
+        playersLoading ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="small" color={colors.textSecondary} />
           </View>
         ) : (
           <FlatList
-            data={combinedMatches}
-            renderItem={renderMatchCard}
-            keyExtractor={(item, index) => item.matchId || item._id || index.toString()}
-
-            contentContainerStyle={styles.listContent}
-            showsVerticalScrollIndicator={false}
+            key="players-list"
+            data={players}
+            keyExtractor={(item, idx) => item._id || String(idx)}
+            renderItem={renderPlayerRow}
             refreshControl={
-              <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} tintColor={colors.primary} />
+              <RefreshControl
+                refreshing={isRefreshing}
+                onRefresh={handleRefresh}
+                tintColor={colors.textSecondary}
+              />
             }
-            ListEmptyComponent={renderEmptyState}
+            ListEmptyComponent={
+              <View style={styles.emptyBox}>
+                <Ionicons name="people-outline" size={40} color={colors.textTertiary} />
+                <Text style={styles.emptyTitle}>No players found</Text>
+                <Text style={styles.emptySub}>Try searching a different player name.</Text>
+              </View>
+            }
           />
-        )}
-      </View>
-    </SafeAreaView>
+        )
+      ) : isLoading && !isRefreshing ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="small" color={colors.textSecondary} />
+        </View>
+      ) : (
+        <FlatList
+          key="explore-grid-3col"
+          data={filteredMatches}
+          numColumns={3}
+          keyExtractor={(item, index) => item.matchId || item._id || String(index)}
+          renderItem={renderGridTile}
+          columnWrapperStyle={styles.gridRow}
+          contentContainerStyle={styles.gridContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.textSecondary}
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyBox}>
+              <Ionicons name="search-outline" size={40} color={colors.textTertiary} />
+              <Text style={styles.emptyTitle}>No matching matches</Text>
+              <Text style={styles.emptySub}>
+                Try another category chip or create a new match.
+              </Text>
+            </View>
+          }
+        />
+      )}
+
+      <MatchOptionsSheetModal
+        visible={!!optionsMatch}
+        match={optionsMatch}
+        currentUserId={currentUser?._id}
+        onClose={() => setOptionsMatch(null)}
+        onOpenMatch={(m) => navigation.navigate(SCREENS.LIVE_MATCH, { matchId: m.matchId })}
+        onRequestScorer={handleRequestScorer}
+        onDeleteMatch={handleDeleteMatch}
+      />
+    </View>
   );
 }
 
-function createStyles(colors, spacing, borderRadius, isDark) {
+function createStyles(colors, insets) {
   return StyleSheet.create({
-    safeArea: {
+    screen: {
       flex: 1,
       backgroundColor: colors.background,
     },
-    container: {
-      flex: 1,
+    stickyHeader: {
+      paddingTop: insets.top + 8,
+      paddingBottom: 8,
+      backgroundColor: colors.background,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
     },
-    centerContainer: {
-      flex: 1,
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    tabsContainer: {
+    searchPill: {
+      marginHorizontal: 12,
+      height: 36,
+      borderRadius: 10,
+      backgroundColor: colors.chipBg,
       flexDirection: 'row',
-      paddingHorizontal: 20,
-      marginBottom: 16,
-      marginTop: 8,
+      alignItems: 'center',
+      paddingHorizontal: 12,
+      gap: 8,
     },
-    tab: {
-      paddingHorizontal: 16,
-      paddingVertical: 8,
-      borderRadius: 20,
-      marginRight: 8,
-      backgroundColor: colors.surfaceVariant,
+    searchInput: {
+      flex: 1,
+      fontSize: 14,
+      color: colors.textPrimary,
+      paddingVertical: 0,
     },
-    tabLabel: {
+    chipsScroll: {
+      paddingHorizontal: 12,
+      paddingTop: 10,
+      gap: 8,
+    },
+    chip: {
+      height: 30,
+      paddingHorizontal: 14,
+      borderRadius: 8,
+      backgroundColor: colors.chipBg,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    chipText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.chipText,
+    },
+    centerBox: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    gridContent: {
+      paddingBottom: 24,
+    },
+    gridRow: {
+      gap: GRID_GAP,
+      marginBottom: GRID_GAP,
+    },
+    gridTile: {
+      width: TILE_WIDTH,
+      height: TILE_HEIGHT,
+      backgroundColor: colors.surfaceElevated,
+      padding: 8,
+      justifyContent: 'space-between',
+    },
+    tileTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    liveDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 3.5,
+    },
+    tileFormat: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: colors.textSecondary,
+    },
+    tilePerfBadge: {
+      fontSize: 9.5,
+      fontWeight: '700',
+      color: colors.primary,
+    },
+    tileCenter: {
+      alignItems: 'center',
+      gap: 2,
+    },
+    tileMatchup: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    tileScore: {
+      fontSize: 19,
+      fontWeight: '700',
+      color: colors.textPrimary,
+    },
+    tileOvers: {
+      fontSize: 11,
+      color: colors.textSecondary,
+    },
+    tileFooter: {
+      fontSize: 11,
+      fontWeight: '500',
+      color: colors.textPrimary,
+    },
+    playerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      gap: 12,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
+    },
+    playerInfo: {
+      flex: 1,
+    },
+    playerHandle: {
       fontSize: 14,
       fontWeight: '600',
-    },
-    listContent: {
-      paddingHorizontal: 20,
-      paddingBottom: 100,
-    },
-    matchCard: {
-      backgroundColor: colors.surface,
-      borderRadius: 24,
-      padding: 20,
-      marginBottom: 16,
-      borderWidth: 1,
-      borderColor: colors.divider,
-      elevation: 4,
-      shadowColor: colors.shadowColor,
-      shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: isDark ? 0.2 : 0.08,
-      shadowRadius: 12,
-    },
-    cardHeader: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'flex-start',
-      marginBottom: 16,
-    },
-    matchTitle: {
-      fontSize: 18,
-      fontWeight: 'bold',
       color: colors.textPrimary,
-      marginBottom: 4,
     },
-    matchOwner: {
-      fontSize: 12,
+    playerSub: {
+      fontSize: 12.5,
       color: colors.textSecondary,
-      marginBottom: 2,
+      marginTop: 1,
     },
-    matchStatus: {
-      fontSize: 10,
-      fontWeight: '800',
-      color: colors.primary,
-    },
-    rolesContainer: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      justifyContent: 'flex-end',
-      maxWidth: '40%',
-    },
-    roleBadge: {
-      paddingHorizontal: 8,
-      paddingVertical: 4,
+    followBtn: {
+      paddingHorizontal: 16,
+      height: 32,
       borderRadius: 8,
-      marginLeft: 4,
-      marginBottom: 4,
-    },
-    roleText: {
-      fontSize: 10,
-      fontWeight: '800',
-      textTransform: 'uppercase',
-    },
-    performanceRow: {
-      flexDirection: 'row',
-      backgroundColor: colors.surfaceVariant,
-      borderRadius: 16,
-      padding: 16,
-      marginBottom: 16,
-      justifyContent: 'space-between',
-      alignItems: 'center',
-    },
-    perfItem: {
-      flex: 1,
-      alignItems: 'center',
-    },
-    perfLabel: {
-      fontSize: 10,
-      color: colors.textSecondary,
-      marginBottom: 4,
-      textTransform: 'uppercase',
-      fontWeight: '700',
-    },
-    perfValueContainer: {
-      flexDirection: 'row',
-      alignItems: 'center',
-    },
-    perfValue: {
-      fontSize: 18,
-      fontWeight: '800',
-      color: colors.textPrimary,
-    },
-    highlightIcon: {
-      marginLeft: 4,
-      fontSize: 14,
-    },
-    perfDivider: {
-      width: 1,
-      height: '60%',
-      backgroundColor: colors.divider,
-      opacity: 0.5,
-    },
-    cardFooter: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    scorerRequestBtn: {
-      backgroundColor: colors.primary + '15',
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      borderRadius: 12,
-    },
-    scorerRequestBtnDisabled: {
-      backgroundColor: colors.surfaceVariant,
-    },
-    scorerRequestText: {
-      fontSize: 11,
-      fontWeight: '800',
-      color: colors.primary,
-    },
-    deleteBtn: {
-      padding: 4,
-    },
-    viewDetailsText: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: colors.primary,
-      marginRight: 4,
-    },
-    emptyContainer: {
-      flex: 1,
       alignItems: 'center',
       justifyContent: 'center',
-      paddingVertical: 60,
     },
-    emptyIllustration: {
-      width: 100,
-      height: 100,
-      borderRadius: 50,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.05)',
-      justifyContent: 'center',
+    followPrimaryBtn: {
+      backgroundColor: colors.primary,
+    },
+    followingBtn: {
+      backgroundColor: colors.chipBg,
+    },
+    followBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    emptyBox: {
       alignItems: 'center',
-      marginBottom: 20,
-    },
-    emptyEmoji: {
-      fontSize: 40,
+      paddingHorizontal: 32,
+      paddingVertical: 72,
+      gap: 8,
     },
     emptyTitle: {
-      fontSize: 20,
-      fontWeight: 'bold',
+      fontSize: 16,
+      fontWeight: '700',
       color: colors.textPrimary,
-      marginBottom: 8,
     },
-    emptySubtitle: {
-      fontSize: 14,
+    emptySub: {
+      fontSize: 13.5,
       color: colors.textSecondary,
       textAlign: 'center',
-      paddingHorizontal: 40,
-      marginBottom: 32,
-      lineHeight: 20,
-    },
-    errorTitle: {
-      fontSize: 22,
-      fontWeight: 'bold',
-      marginTop: 16,
-      marginBottom: 8,
-    },
-    errorSubtitle: {
-      fontSize: 14,
-      textAlign: 'center',
-      paddingHorizontal: 40,
-      lineHeight: 20,
-    },
-    ctaButton: {
-      paddingHorizontal: 32,
-      paddingVertical: 14,
-      borderRadius: 16,
-      elevation: 4,
-      shadowColor: colors.primary,
-      shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.3,
-      shadowRadius: 10,
-    },
-    ctaButtonText: {
-      fontSize: 16,
-      fontWeight: 'bold',
     },
   });
 }

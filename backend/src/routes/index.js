@@ -1,4 +1,5 @@
 const express = require('express');
+const { checkHealth } = require('../controllers/matchController');
 const matchRoutes = require('./matchRoutes');
 const authRoutes = require('./authRoutes');
 const userRoutes = require('./userRoutes');
@@ -7,6 +8,9 @@ const feedRoutes = require('./feedRoutes');
 const notificationRoutes = require('../modules/notification/notification.routes');
 
 const router = express.Router();
+
+// Health check
+router.get('/health', checkHealth);
 
 // Mount routes
 router.use('/auth', authRoutes);

@@ -1,5 +1,6 @@
 // Trigger restart for config changes
 const http = require('http');
+const mongoose = require('mongoose');
 const { Server } = require('socket.io');
 
 const app = require('./app');
@@ -10,8 +11,11 @@ const { socketHandler } = require('./sockets');
 
 // Handle uncaught exceptions
 process.on('uncaughtException', (err) => {
-  logger.error('UNCAUGHT EXCEPTION! 💥 Shutting down...');
-  logger.error(err.name, err.message);
+  logger.error('UNCAUGHT EXCEPTION! 💥 Shutting down...', {
+    name: err?.name,
+    message: err?.message || String(err),
+    stack: err?.stack,
+  });
   process.exit(1);
 });
 
@@ -21,7 +25,7 @@ const server = http.createServer(app);
 // Initialize Socket.IO
 const io = new Server(server, {
   cors: {
-    origin: config.corsOrigins,
+    origin: config.corsOrigins === '*' ? true : config.corsOrigins,
     methods: ['GET', 'POST'],
     credentials: true,
   },
@@ -42,8 +46,11 @@ connectDB().then(() => {
 
 // Handle unhandled promise rejections
 process.on('unhandledRejection', (err) => {
-  logger.error('UNHANDLED REJECTION! 💥 Shutting down...');
-  logger.error(err.name, err.message);
+  logger.error('UNHANDLED REJECTION! 💥 Shutting down...', {
+    name: err?.name,
+    message: err?.message || String(err),
+    stack: err?.stack,
+  });
   server.close(() => {
     process.exit(1);
   });
@@ -52,8 +59,19 @@ process.on('unhandledRejection', (err) => {
 // Handle graceful shutdown
 process.on('SIGTERM', () => {
   logger.info('👋 SIGTERM RECEIVED. Shutting down gracefully');
-  server.close(() => {
-    logger.info('💥 Process terminated!');
+  server.close(async () => {
+    try {
+      await mongoose.connection.close();
+      logger.info('💥 Process terminated!');
+      process.exit(0);
+    } catch (err) {
+      logger.error('Error closing MongoDB connection during shutdown', {
+        name: err?.name,
+        message: err?.message || String(err),
+        stack: err?.stack,
+      });
+      process.exit(1);
+    }
   });
 });
 

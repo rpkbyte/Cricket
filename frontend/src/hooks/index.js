@@ -2,4 +2,4 @@
  * Hooks barrel export
  */
 export { useTheme } from './useTheme';
-export { useSocket } from './useSocket';
+export { default as useSocket } from './useSocket';

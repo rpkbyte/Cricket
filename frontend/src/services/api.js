@@ -1,5 +1,7 @@
 import axios from 'axios';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ENV } from '~/constants';
+import { disconnectSocket } from './socket';
 
 const deviceId = 'device-' + Math.random().toString(36).substring(2, 10);
 
@@ -17,7 +19,6 @@ const apiClient = axios.create({
 // ─── Request Interceptor ───────────────────────────────────────────────────────
 apiClient.interceptors.request.use(
   (config) => {
-    // Dynamically import store to avoid circular dependency
     const store = require('../store').default;
     const token = store.getState().auth.token;
     if (token) {
@@ -31,11 +32,17 @@ apiClient.interceptors.request.use(
 // ─── Response Interceptor ─────────────────────────────────────────────────────
 apiClient.interceptors.response.use(
   (response) => response.data,
-  (error) => {
+  async (error) => {
     const status = error.response?.status;
     const message = error.response?.data?.message || error.message;
 
     if (status === 401) {
+      try {
+        await AsyncStorage.removeItem('@cricket_auth_data');
+      } catch (storageError) {
+        console.error('[API] Failed to clear auth storage on 401:', storageError);
+      }
+      disconnectSocket();
       const store = require('../store').default;
       store.dispatch({ type: 'auth/logout' });
       console.warn('[API] Unauthorized — logged out');
@@ -52,7 +59,10 @@ apiClient.interceptors.response.use(
 // ─── Match API ─────────────────────────────────────────────────────────────────
 export const matchApi = {
   /** Get list of public matches */
-  getMatches: () => apiClient.get('/matches/public'),
+  getMatches: (params = {}) => {
+    const query = new URLSearchParams(params).toString();
+    return apiClient.get(query ? `/matches/public?${query}` : '/matches/public');
+  },
 
   /** Get a single match by ID */
   getMatch: (matchId) => apiClient.get(`/matches/${matchId}`),
@@ -64,8 +74,7 @@ export const matchApi = {
   startMatch: (matchId) => apiClient.patch(`/matches/${matchId}/start`),
 
   /** Add a ball delivery */
-  addBall: (matchId, payload) =>
-    apiClient.post(`/matches/${matchId}/ball`, payload),
+  addBall: (matchId, payload) => apiClient.post(`/matches/${matchId}/ball`, payload),
 
   /** Invite a player to a match */
   invitePlayer: (id, payload) => apiClient.post(`/matches/${id}/invite-player`, payload),
@@ -81,22 +90,48 @@ export const matchApi = {
 
   /** Replace a player in a match */
   replacePlayer: (id, payload) => apiClient.patch(`/matches/${id}/replace-player`, payload),
+
   /** Update toss result */
   updateToss: (matchId, payload) => apiClient.patch(`/matches/${matchId}/toss`, payload),
+
   /** Delete a match */
   deleteMatch: (matchId) => apiClient.delete(`/matches/${matchId}`),
+
   /** Set current striker/non-striker/bowler from team roster */
   setCurrentPlayers: (matchId, payload) => apiClient.patch(`/matches/${matchId}/set-players`, payload),
+
   /** Start second innings */
   startSecondInnings: (matchId) => apiClient.patch(`/matches/${matchId}/start-second-innings`),
+
   /** Take/resume team break */
   takeBreak: (matchId) => apiClient.patch(`/matches/${matchId}/break`),
+
+  /** Toggle like on a match */
+  toggleLike: (matchId) => apiClient.post(`/matches/${matchId}/like`),
+
+  /** Toggle bookmark on a match */
+  toggleBookmark: (matchId) => apiClient.post(`/matches/${matchId}/bookmark`),
+
+  /** Get comments for a match */
+  getComments: (matchId, page = 1) => apiClient.get(`/matches/${matchId}/comments?page=${page}`),
+
+  /** Add a comment to a match */
+  addComment: (matchId, text) => apiClient.post(`/matches/${matchId}/comments`, { text }),
+
+  /** Delete a comment from a match */
+  deleteComment: (matchId, commentId) => apiClient.delete(`/matches/${matchId}/comments/${commentId}`),
 };
 
 // ─── Player API ───────────────────────────────────────────────────────────────
 export const playerApi = {
   /** Search players by name or username */
-  searchPlayers: (query) => apiClient.get(`/players/search?q=${query}`),
+  searchPlayers: (query) => apiClient.get(`/players/search?q=${encodeURIComponent(query ?? '')}`),
+
+  /** Explore discoverable players */
+  explorePlayers: (query = '') => apiClient.get(`/players/explore?q=${encodeURIComponent(query ?? '')}`),
+
+  /** Get public player profile */
+  getPlayerProfile: (id) => apiClient.get(`/players/${id}`),
 };
 
 // ─── User API ──────────────────────────────────────────────────────────────────
@@ -107,11 +142,27 @@ export const userApi = {
   /** Get current user profile */
   getProfile: () => apiClient.get('/users/me'),
 
-  /** Update profile */
+  /** Update profile (name, displayName, bio, role, avatar) */
   updateProfile: (data) => apiClient.patch('/users/me', data),
 
   /** Get user's match history */
   getMatchHistory: () => apiClient.get('/users/me/matches'),
+
+  /** Get user's saved/bookmarked matches */
+  getBookmarks: () => apiClient.get('/users/me/bookmarks'),
+
+  /** Get another user's public social profile */
+  getUserProfile: (userId) => apiClient.get(`/users/${userId}/profile`),
+
+  /** Toggle follow/unfollow a user */
+  toggleFollow: (userId) => apiClient.post(`/users/${userId}/follow`),
+
+  /** Get user's followers */
+  getFollowers: (userId) => apiClient.get(`/users/${userId}/followers`),
+
+  /** Get user's following list */
+  getFollowing: (userId) => apiClient.get(`/users/${userId}/following`),
+
   /** Register FCM token */
   registerFCMToken: (token) => apiClient.post('/users/register-fcm-token', { token }),
 };

@@ -7,17 +7,15 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import Card from '~/components/Card';
 import ScoreButton from '~/components/ScoreButton';
 import { formatOvers } from '~/utils/helpers';
 
 /**
- * ScoringView — Controls for Creators and Scorers to update match data
+ * ScoringView — Flat Instagram-styled live scoring controls for Creators and Scorers.
  */
 const ScoringView = ({
   currentMatch,
   score,
-  currentOver,
   lastPressed,
   isLoading,
   onAddBall,
@@ -28,34 +26,58 @@ const ScoringView = ({
   onTakeBreak,
   onStartSecondInnings,
   colors,
-  spacing,
-  borderRadius,
-  isDark
 }) => {
   const isWaiting = currentMatch?.status === 'waiting';
-  const isLive = currentMatch?.status === 'live';
   const isBreak = currentMatch?.status === 'break';
   const isCompleted = currentMatch?.status === 'completed';
 
-  // Rate metrics from the backend engine (single source of truth)
   const crr = currentMatch?.computed?.crr ?? 0;
   const rrr = currentMatch?.computed?.rrr ?? null;
 
+  const getBattingTeamIdx = () => {
+    if (typeof currentMatch?.battingTeamIndex === 'number') {
+      return currentMatch.battingTeamIndex;
+    }
+    if (!currentMatch?.teams || currentMatch.teams.length < 2) return 0;
+    const { toss, teams, innings } = currentMatch;
+    let firstBattingIdx = 0;
+    if (toss?.winner && toss?.decision) {
+      const isWinnerBatting = toss.decision === 'bat';
+      if (teams[1].name === toss.winner) firstBattingIdx = isWinnerBatting ? 1 : 0;
+      else firstBattingIdx = isWinnerBatting ? 0 : 1;
+    }
+    return innings === 2 ? (firstBattingIdx === 0 ? 1 : 0) : firstBattingIdx;
+  };
+
+  const battingIdx = getBattingTeamIdx();
+  const battingTeamName = currentMatch?.teams?.[battingIdx]?.name || score?.teamA?.name || 'Batting Team';
+  const battingRuns = currentMatch?.score?.runs ?? 0;
+  const battingWickets = currentMatch?.score?.wickets ?? 0;
+  const totalLegalBalls =
+    currentMatch?.computed?.legalBalls ??
+    ((currentMatch?.score?.overs || 0) * 6 + (currentMatch?.score?.balls || 0));
+
   if (isWaiting) {
     return (
-      <View style={styles.waitingContainer}>
-        <Card style={styles.waitingCard}>
-          <MaterialCommunityIcons name="cricket" size={60} color={colors.primary} />
-          <Text style={[styles.waitingTitle, { color: colors.textPrimary }]}>Match Ready!</Text>
-          <Text style={[styles.waitingSubtitle, { color: colors.textSecondary }]}>Configure teams and players, then start the innings when ready.</Text>
-          <TouchableOpacity 
-            style={[styles.startBtn, { backgroundColor: colors.primary }]}
-            onPress={onStartMatch}
-            disabled={isLoading}
-          >
-            {isLoading ? <ActivityIndicator color="#fff" /> : <Text style={styles.startBtnText}>START MATCH</Text>}
-          </TouchableOpacity>
-        </Card>
+      <View style={styles.stateBox}>
+        <View style={[styles.stateIconCircle, { borderColor: colors.border }]}>
+          <MaterialCommunityIcons name="cricket" size={38} color={colors.primary} />
+        </View>
+        <Text style={[styles.stateTitle, { color: colors.textPrimary }]}>Match Ready</Text>
+        <Text style={[styles.stateSubtitle, { color: colors.textSecondary }]}>
+          Teams and toss are set. Start the first innings whenever you are ready.
+        </Text>
+        <TouchableOpacity
+          style={[styles.primaryCta, { backgroundColor: colors.primary }]}
+          onPress={onStartMatch}
+          disabled={isLoading}
+        >
+          {isLoading ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={styles.primaryCtaText}>Start Match</Text>
+          )}
+        </TouchableOpacity>
       </View>
     );
   }
@@ -65,366 +87,389 @@ const ScoringView = ({
 
   if (showCompleted) {
     return (
-      <View style={styles.waitingContainer}>
-        <Card style={styles.waitingCard}>
-          <MaterialCommunityIcons name="trophy" size={60} color={colors.accent} />
-          <Text style={[styles.waitingTitle, { color: colors.textPrimary }]}>Match Completed!</Text>
-          <Text style={[styles.waitingSubtitle, { color: colors.textSecondary }]}>The match has ended.</Text>
-        </Card>
+      <View style={styles.stateBox}>
+        <View style={[styles.stateIconCircle, { borderColor: colors.border }]}>
+          <MaterialCommunityIcons name="trophy-outline" size={38} color={colors.primary} />
+        </View>
+        <Text style={[styles.stateTitle, { color: colors.textPrimary }]}>Match Completed</Text>
+        <Text style={[styles.stateSubtitle, { color: colors.textSecondary }]}>
+          Final score: {battingTeamName} {battingRuns}/{battingWickets} ({formatOvers(totalLegalBalls)}).
+        </Text>
       </View>
     );
   }
 
   if (isBreak || isOldCompleted) {
-    const isInningsBreak = (currentMatch?.innings === 1 || !currentMatch?.innings) && (currentMatch?.target || isOldCompleted);
+    const isInningsBreak =
+      (currentMatch?.innings === 1 || !currentMatch?.innings) && (currentMatch?.target || isOldCompleted);
     return (
-      <View style={styles.waitingContainer}>
-        <Card style={styles.waitingCard}>
-          <MaterialCommunityIcons name="coffee" size={60} color={colors.primary} />
-          <Text style={[styles.waitingTitle, { color: colors.textPrimary }]}>
-            {isInningsBreak ? 'Innings Break' : 'Team Break'}
-          </Text>
-          <Text style={[styles.waitingSubtitle, { color: colors.textSecondary }]}>
-            {isInningsBreak ? 'The first innings is over. Ready to start the second innings?' : 'The match is currently paused.'}
-          </Text>
-          <TouchableOpacity 
-            style={[styles.startBtn, { backgroundColor: colors.primary }]}
-            onPress={isInningsBreak ? onStartSecondInnings : onTakeBreak}
-            disabled={isLoading}
-          >
-            {isLoading ? <ActivityIndicator color="#fff" /> : <Text style={styles.startBtnText}>{isInningsBreak ? 'START 2ND INNINGS' : 'RESUME MATCH'}</Text>}
-          </TouchableOpacity>
-        </Card>
+      <View style={styles.stateBox}>
+        <View style={[styles.stateIconCircle, { borderColor: colors.border }]}>
+          <MaterialCommunityIcons name="coffee-outline" size={38} color={colors.primary} />
+        </View>
+        <Text style={[styles.stateTitle, { color: colors.textPrimary }]}>
+          {isInningsBreak ? 'Innings Break' : 'Team Break'}
+        </Text>
+        <Text style={[styles.stateSubtitle, { color: colors.textSecondary }]}>
+          {isInningsBreak
+            ? `First innings finished${currentMatch?.target ? ` — Target ${currentMatch.target}` : ''}. Start the second innings when ready.`
+            : 'Match scoring is currently paused.'}
+        </Text>
+        <TouchableOpacity
+          style={[styles.primaryCta, { backgroundColor: colors.primary }]}
+          onPress={isInningsBreak ? onStartSecondInnings : onTakeBreak}
+          disabled={isLoading}
+        >
+          {isLoading ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={styles.primaryCtaText}>
+              {isInningsBreak ? 'Start 2nd Innings' : 'Resume Match'}
+            </Text>
+          )}
+        </TouchableOpacity>
       </View>
     );
   }
 
   return (
     <View style={styles.container}>
-      {/* Mini Scoreboard for Scorer */}
-      <Card style={[styles.miniScoreCard, { backgroundColor: colors.primary + '10', borderColor: colors.primary + '30' }]}>
-        <View style={styles.miniScoreRow}>
-          <View style={styles.miniTeamInfo}>
-            <Text style={[styles.miniTeamName, { color: colors.textSecondary }]}>
-              {currentMatch?.battingTeam === 'teamB' ? score.teamB.name : score.teamA.name}
-            </Text>
-            <Text style={[styles.miniScoreMain, { color: colors.primary }]}>
-              {currentMatch?.battingTeam === 'teamB' ? score.teamB.runs : score.teamA.runs}/
-              {currentMatch?.battingTeam === 'teamB' ? score.teamB.wickets : score.teamA.wickets}
+      {/* Edge-to-Edge Live Score Header */}
+      <View
+        style={[
+          styles.scoreSummaryBar,
+          { backgroundColor: colors.surfaceElevated, borderBottomColor: colors.hairline },
+        ]}
+      >
+        <View style={styles.scoreRowTop}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.teamLabel, { color: colors.textSecondary }]}>{battingTeamName}</Text>
+            <Text style={[styles.scoreHero, { color: colors.textPrimary }]}>
+              {battingRuns}/{battingWickets}
             </Text>
           </View>
-          <View style={styles.miniOversInfo}>
-            <Text style={[styles.miniOversText, { color: colors.textPrimary }]}>
-              Overs: {currentMatch?.computed?.overs || '0.0'} Ov
-            </Text>
-            <View style={[styles.miniLiveBadge, { backgroundColor: colors.danger + '20' }]}>
-              <Text style={[styles.miniLiveText, { color: colors.danger }]}>SCORING LIVE</Text>
+
+          <View style={{ alignItems: 'flex-end', gap: 4 }}>
+            <View style={[styles.livePill, { backgroundColor: colors.dangerContainer }]}>
+              <View style={[styles.liveDot, { backgroundColor: colors.danger }]} />
+              <Text style={[styles.livePillText, { color: colors.danger }]}>Live Scoring</Text>
             </View>
+            <Text style={[styles.oversLabel, { color: colors.textPrimary }]}>
+              {formatOvers(totalLegalBalls)}
+            </Text>
             {currentMatch?.current?.freeHit && (
-              <View style={[styles.miniLiveBadge, { backgroundColor: colors.danger, marginTop: 8 }]}>
-                <Text style={[styles.miniLiveText, { color: '#fff' }]}>FREE HIT ACTIVE</Text>
+              <View style={[styles.freeHitPill, { backgroundColor: colors.danger }]}>
+                <Text style={styles.freeHitText}>Free Hit</Text>
               </View>
             )}
           </View>
         </View>
 
-        {/* CRR / RRR row */}
-        <View style={styles.miniRateRow}>
-          <View style={styles.miniRateItem}>
-            <Text style={[styles.miniRateLabel, { color: colors.textSecondary }]}>CRR</Text>
-            <Text style={[styles.miniRateValue, { color: colors.primary }]}>{crr.toFixed(2)}</Text>
-          </View>
+        <View style={[styles.rateStrip, { borderTopColor: colors.hairline }]}>
+          <Text style={[styles.rateItem, { color: colors.textSecondary }]}>
+            CRR <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>{crr.toFixed(2)}</Text>
+          </Text>
           {rrr !== null && (
-            <View style={styles.miniRateItem}>
-              <Text style={[styles.miniRateLabel, { color: colors.textSecondary }]}>RRR</Text>
-              <Text style={[styles.miniRateValue, { color: rrr > crr ? colors.danger : colors.success || colors.primary }]}>
+            <Text style={[styles.rateItem, { color: colors.textSecondary }]}>
+              RRR{' '}
+              <Text
+                style={{
+                  color: rrr > crr ? colors.danger : colors.success,
+                  fontWeight: '700',
+                }}
+              >
                 {rrr.toFixed(2)}
               </Text>
-            </View>
+            </Text>
           )}
-          {currentMatch?.overs && (
-            <View style={styles.miniRateItem}>
-              <Text style={[styles.miniRateLabel, { color: colors.textSecondary }]}>FORMAT</Text>
-              <Text style={[styles.miniRateValue, { color: colors.textPrimary }]}>{currentMatch.overs} Ov</Text>
-            </View>
-          )}
+          <Text style={[styles.rateItem, { color: colors.textSecondary }]}>
+            Last{' '}
+            <Text style={{ color: colors.primary, fontWeight: '700' }}>
+              {lastPressed !== null && lastPressed !== undefined ? String(lastPressed) : '—'}
+            </Text>
+          </Text>
         </View>
-      </Card>
-
-      {/* Last Action Indicator */}
-      <View style={styles.lastActionRow}>
-        <Text style={[styles.lastActionLabel, { color: colors.textSecondary }]}>Last Ball:</Text>
-        <Text style={[styles.lastActionValue, { color: colors.accent }]}>{lastPressed || '-'}</Text>
       </View>
 
-      {/* Main Scoring Grid */}
-      <Card style={styles.scoringCard}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15 }}>
-          <Text style={[styles.cardTitle, { color: colors.primary, marginBottom: 0 }]}>QUICK SCORE</Text>
-          <TouchableOpacity 
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.surfaceVariant, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}
+      {/* Quick Score Grid */}
+      <View style={[styles.sectionBlock, { borderBottomColor: colors.hairline }]}>
+        <View style={styles.sectionHeader}>
+          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>Record Delivery</Text>
+          <TouchableOpacity
+            style={[styles.breakBtn, { backgroundColor: colors.chipBg }]}
             onPress={onTakeBreak}
             disabled={isLoading}
           >
-            <MaterialCommunityIcons name="coffee" size={14} color={colors.textSecondary} />
-            <Text style={{ fontSize: 10, fontWeight: '800', color: colors.textSecondary }}>TAKE BREAK</Text>
+            <MaterialCommunityIcons name="coffee-outline" size={14} color={colors.textPrimary} />
+            <Text style={[styles.breakBtnText, { color: colors.textPrimary }]}>Break</Text>
           </TouchableOpacity>
         </View>
+
         <View style={styles.scoreGrid}>
           {[0, 1, 2, 3, 4, 6].map((val) => (
             <ScoreButton
               key={val}
               label={String(val)}
-              value={val}
+              score={val}
               onPress={() => onAddBall({ runs: val, extra: null, wicket: false })}
               disabled={isLoading}
             />
           ))}
         </View>
-      </Card>
 
-      {/* Extras & Wickets */}
-      <View style={styles.specialGrid}>
-        <TouchableOpacity 
-          style={[styles.specialBtn, { borderColor: colors.warning }]} 
-          onPress={() => onExtraPress('wide')}
-          disabled={isLoading}
-        >
-          <Text style={[styles.specialBtnText, { color: colors.warning }]}>WIDE</Text>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={[styles.specialBtn, { borderColor: colors.warning }]} 
-          onPress={() => onExtraPress('noBall')}
-          disabled={isLoading}
-        >
-          <Text style={[styles.specialBtnText, { color: colors.warning }]}>NO BALL</Text>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={[styles.specialBtn, { backgroundColor: colors.danger, borderColor: colors.danger }]} 
-          onPress={onWicketPress}
-          disabled={isLoading}
-        >
-          <Text style={[styles.specialBtnText, { color: '#fff' }]}>WICKET</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Current Players Selection (In Scoring View) */}
-      <Card style={styles.playerCard}>
-        <Text style={[styles.cardTitle, { color: colors.accent }]}>ON FIELD</Text>
-        <View style={styles.fieldRows}>
-          <TouchableOpacity 
-            style={[styles.fieldPlayer, { backgroundColor: colors.surfaceVariant, borderColor: colors.divider }]} 
-            onPress={() => onReplacePlayer({ id: currentMatch?.current?.strikerId, name: currentMatch?.current?.strikerName, role: 'striker' })}
+        <View style={styles.specialGrid}>
+          <TouchableOpacity
+            style={[styles.specialBtn, { backgroundColor: colors.chipBg }]}
+            onPress={() => onExtraPress('wide')}
+            disabled={isLoading}
           >
-            <View style={styles.fieldLabelRow}>
-              <Ionicons name="flash" size={14} color={colors.primary} />
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>STRIKER</Text>
-            </View>
-            <Text style={[styles.fieldName, { color: colors.textPrimary }]}>
-              {currentMatch?.current?.strikerName || 'Select Striker'}
-            </Text>
+            <Text style={[styles.specialBtnText, { color: colors.textPrimary }]}>Wide</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity 
-            style={[styles.fieldPlayer, { backgroundColor: colors.surfaceVariant, borderColor: colors.divider }]}
-            onPress={() => onReplacePlayer({ id: currentMatch?.current?.nonStrikerId, name: currentMatch?.current?.nonStrikerName, role: 'nonStriker' })}
+          <TouchableOpacity
+            style={[styles.specialBtn, { backgroundColor: colors.chipBg }]}
+            onPress={() => onExtraPress('noBall')}
+            disabled={isLoading}
           >
-            <View style={styles.fieldLabelRow}>
-              <View style={{ width: 14 }} />
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>NON-STRIKER</Text>
-            </View>
-            <Text style={[styles.fieldName, { color: colors.textPrimary }]}>
-              {currentMatch?.current?.nonStrikerName || 'Select Non-Striker'}
-            </Text>
+            <Text style={[styles.specialBtnText, { color: colors.textPrimary }]}>No Ball</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity 
-            style={[styles.fieldPlayer, { backgroundColor: colors.surfaceVariant, borderColor: colors.divider }]}
-            onPress={() => onReplacePlayer({ id: currentMatch?.current?.bowlerId, name: currentMatch?.current?.bowlerName, role: 'bowler' })}
+          <TouchableOpacity
+            style={[styles.specialBtn, { backgroundColor: colors.danger }]}
+            onPress={onWicketPress}
+            disabled={isLoading}
           >
-            <View style={styles.fieldLabelRow}>
-              <MaterialCommunityIcons name="baseball" size={14} color={colors.accent} />
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>BOWLER</Text>
-            </View>
-            <Text style={[styles.fieldName, { color: colors.textPrimary }]}>
-              {currentMatch?.current?.bowlerName || 'Select Bowler'}
-            </Text>
+            <Text style={[styles.specialBtnText, { color: '#FFFFFF' }]}>Wicket</Text>
           </TouchableOpacity>
         </View>
-      </Card>
+      </View>
+
+      {/* On-Field Players */}
+      <View style={styles.sectionBlockNoBorder}>
+        <Text style={[styles.sectionTitle, { color: colors.textPrimary, marginBottom: 8 }]}>On Field</Text>
+
+        {[
+          {
+            role: 'striker',
+            label: 'Striker',
+            name: currentMatch?.current?.strikerName || 'Select striker',
+            id: currentMatch?.current?.strikerId,
+            icon: <Ionicons name="flash" size={16} color={colors.primary} />,
+          },
+          {
+            role: 'nonStriker',
+            label: 'Non-Striker',
+            name: currentMatch?.current?.nonStrikerName || 'Select non-striker',
+            id: currentMatch?.current?.nonStrikerId,
+            icon: <Ionicons name="person-outline" size={16} color={colors.textSecondary} />,
+          },
+          {
+            role: 'bowler',
+            label: 'Bowler',
+            name: currentMatch?.current?.bowlerName || 'Select bowler',
+            id: currentMatch?.current?.bowlerId,
+            icon: <MaterialCommunityIcons name="tennis-ball" size={16} color={colors.textSecondary} />,
+          },
+        ].map((item) => (
+          <TouchableOpacity
+            key={item.role}
+            style={[styles.fieldRow, { borderBottomColor: colors.hairline }]}
+            onPress={() => onReplacePlayer({ id: item.id, name: item.name, role: item.role })}
+            activeOpacity={0.7}
+          >
+            <View style={styles.fieldLeft}>
+              {item.icon}
+              <Text style={[styles.fieldRole, { color: colors.textSecondary }]}>{item.label}</Text>
+            </View>
+            <View style={styles.fieldRight}>
+              <Text style={[styles.fieldName, { color: colors.textPrimary }]}>{item.name}</Text>
+              <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+            </View>
+          </TouchableOpacity>
+        ))}
+      </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
-    paddingBottom: 20,
+    paddingBottom: 24,
   },
-  miniScoreCard: {
-    marginBottom: 15,
-    borderWidth: 1,
-  },
-  miniScoreRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  stateBox: {
+    paddingHorizontal: 28,
+    paddingVertical: 56,
     alignItems: 'center',
+    gap: 10,
   },
-  miniTeamInfo: {
-    flex: 1,
+  stateIconCircle: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
   },
-  miniTeamName: {
-    fontSize: 12,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-  },
-  miniScoreMain: {
-    fontSize: 24,
-    fontWeight: '900',
-  },
-  miniOversInfo: {
-    alignItems: 'flex-end',
-  },
-  miniOversText: {
-    fontSize: 14,
+  stateTitle: {
+    fontSize: 20,
     fontWeight: '700',
   },
-  miniLiveBadge: {
-    marginTop: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 4,
+  stateSubtitle: {
+    fontSize: 14,
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 10,
   },
-  miniLiveText: {
-    fontSize: 8,
-    fontWeight: '900',
-  },
-  miniRateRow: {
-    flexDirection: 'row',
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(0,0,0,0.08)',
-    gap: 20,
-  },
-  miniRateItem: {
-    alignItems: 'center',
-  },
-  miniRateLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 1,
-    marginBottom: 2,
-  },
-  miniRateValue: {
-    fontSize: 15,
-    fontWeight: '900',
-  },
-  waitingContainer: {
-    padding: 20,
+  primaryCta: {
+    width: '100%',
+    maxWidth: 300,
+    height: 44,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  waitingCard: {
-    width: '100%',
-    alignItems: 'center',
-    padding: 30,
-    borderRadius: 24,
+  primaryCtaText: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '600',
   },
-  waitingTitle: {
-    fontSize: 24,
-    fontWeight: '900',
-    marginTop: 15,
+  scoreSummaryBar: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  waitingSubtitle: {
-    fontSize: 14,
-    textAlign: 'center',
-    marginTop: 10,
-    marginBottom: 25,
+  scoreRowTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
   },
-  startBtn: {
-    width: '100%',
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: 'center',
+  teamLabel: {
+    fontSize: 13,
+    fontWeight: '600',
   },
-  startBtnText: {
-    color: '#fff',
-    fontWeight: '900',
-    fontSize: 16,
-    letterSpacing: 1,
+  scoreHero: {
+    fontSize: 34,
+    fontWeight: '700',
+    letterSpacing: -0.6,
+    marginTop: 2,
   },
-  lastActionRow: {
+  livePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 12,
-    gap: 8,
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
   },
-  lastActionLabel: {
-    fontSize: 13,
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  livePillText: {
+    fontSize: 11,
     fontWeight: '700',
   },
-  lastActionValue: {
-    fontSize: 18,
-    fontWeight: '900',
+  oversLabel: {
+    fontSize: 13.5,
+    fontWeight: '600',
   },
-  cardTitle: {
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1,
-    marginBottom: 15,
+  freeHitPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
   },
-  scoringCard: {
-    marginBottom: 15,
+  freeHitText: {
+    color: '#FFFFFF',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  rateStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  rateItem: {
+    fontSize: 13,
+  },
+  sectionBlock: {
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  sectionBlockNoBorder: {
+    paddingHorizontal: 16,
+    paddingTop: 16,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  breakBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    height: 30,
+    borderRadius: 8,
+  },
+  breakBtnText: {
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   scoreGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    justifyContent: 'space-between',
+    marginBottom: 12,
   },
   specialGrid: {
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 15,
+    gap: 8,
   },
   specialBtn: {
     flex: 1,
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1.5,
+    height: 42,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   specialBtnText: {
-    fontSize: 12,
-    fontWeight: '900',
-    letterSpacing: 0.5,
+    fontSize: 13.5,
+    fontWeight: '700',
   },
-  playerCard: {
-    marginBottom: 15,
-  },
-  fieldRows: {
-    gap: 12,
-  },
-  fieldPlayer: {
+  fieldRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  fieldLabelRow: {
+  fieldLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  fieldRole: {
+    fontSize: 13.5,
+    fontWeight: '500',
+  },
+  fieldRight: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  fieldLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-  },
   fieldName: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '600',
   },
 });
 

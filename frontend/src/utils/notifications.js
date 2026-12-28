@@ -3,22 +3,27 @@ import * as Device from 'expo-device';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { userApi } from '~/services/api';
-import { navigate } from '~/navigation/navigationRef';
+import { navigate, navigationRef } from '~/navigation/navigationRef';
 import { SCREENS } from '~/constants';
 
-// Configure how notifications are displayed when the app is foregrounded
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-  }),
-});
+// Configure how notifications are displayed when the app is foregrounded (native only)
+if (Platform.OS !== 'web') {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+    }),
+  });
+}
 
 /**
  * Register for push notifications and send token to backend
  */
 export async function registerForPushNotificationsAsync() {
+  if (Platform.OS === 'web') return null;
+
   let token;
 
   if (Platform.OS === 'android') {
@@ -26,19 +31,19 @@ export async function registerForPushNotificationsAsync() {
       name: 'default',
       importance: Notifications.AndroidImportance.MAX,
       vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#FF231F7C',
+      lightColor: '#0095F6',
     });
   }
 
   if (Device.isDevice) {
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
-    
+
     if (existingStatus !== 'granted') {
       const { status } = await Notifications.requestPermissionsAsync();
       finalStatus = status;
     }
-    
+
     if (finalStatus !== 'granted') {
       console.warn('Failed to get push token for push notification!');
       return null;
@@ -49,15 +54,11 @@ export async function registerForPushNotificationsAsync() {
       token = (await Notifications.getExpoPushTokenAsync({
         projectId,
       })).data;
-      console.log('Expo Push Token:', token);
 
-      // Send to backend
       await userApi.registerFCMToken(token);
     } catch (error) {
       console.error('Error getting push token:', error);
     }
-  } else {
-    console.warn('Must use physical device for Push Notifications');
   }
 
   return token;
@@ -67,20 +68,52 @@ export async function registerForPushNotificationsAsync() {
  * Handle notification click (Deep Linking)
  */
 export function setupNotificationListeners() {
-  // This listener is fired whenever a notification is received while the app is foregrounded
-  const notificationListener = Notifications.addNotificationReceivedListener(notification => {
+  if (Platform.OS === 'web') {
+    return () => {};
+  }
+
+  let isMounted = true;
+  let retryTimer = null;
+
+  const navigateToNotifications = () => {
+    if (!isMounted) return;
+    if (navigationRef.isReady()) {
+      navigate(SCREENS.NOTIFICATIONS);
+    } else {
+      retryTimer = setTimeout(() => {
+        if (isMounted) {
+          navigate(SCREENS.NOTIFICATIONS);
+        }
+      }, 300);
+    }
+  };
+
+  if (typeof Notifications.getLastNotificationResponseAsync === 'function') {
+    Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (isMounted && response) {
+          navigateToNotifications();
+        }
+      })
+      .catch((error) => {
+        console.warn('Failed to get last notification response:', error);
+      });
+  }
+
+  const notificationListener = Notifications.addNotificationReceivedListener((notification) => {
     console.log('Notification Received:', notification);
   });
 
-  // This listener is fired whenever a user taps on or interacts with a notification 
-  // (works when app is foregrounded, backgrounded, or killed)
-  const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
+  const responseListener = Notifications.addNotificationResponseReceivedListener((response) => {
     console.log('Notification Response:', response);
-    // Navigate to Notifications screen
-    navigate(SCREENS.NOTIFICATIONS);
+    navigateToNotifications();
   });
 
   return () => {
+    isMounted = false;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+    }
     notificationListener.remove();
     responseListener.remove();
   };

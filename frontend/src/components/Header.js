@@ -1,119 +1,157 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Platform } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '~/hooks/useTheme';
-
 import NotificationIcon from './NotificationIcon';
 
 /**
- * Header — Glassmorphic screen-level header bar
- *
- * @param {string}         title          - Header title
- * @param {boolean}        showBack       - Show back button (chevron ‹)
- * @param {function}       onBack         - Called when back button is pressed
- * @param {React.ReactNode} rightComponent - Element rendered on the right side
- * @param {boolean}        showNotification - Show notification bell icon
- * @param {boolean}        transparent    - Transparent background (for overlays)
- * @param {object}         style          - Additional container overrides
+ * Header — Flat Instagram-style top bar with 0.5px bottom hairline.
  */
 function Header({
   title,
   showBack = false,
   onBack,
+  leftComponent,
   rightComponent,
   showNotification = false,
+  alignLeft = false,
+  showHairline = true,
   transparent = false,
   style,
+  titleStyle,
 }) {
-  const { colors, spacing, borderRadius, isDark } = useTheme();
+  const { colors, insets: _ignored } = { colors: useTheme().colors };
+  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const styles = createStyles(colors, spacing, borderRadius, insets, transparent, isDark);
+  const styles = React.useMemo(
+    () => createStyles(colors, insets, transparent, showHairline, alignLeft),
+    [colors, insets, transparent, showHairline, alignLeft]
+  );
+
+  const handleBack = React.useCallback(() => {
+    if (onBack) {
+      onBack();
+    } else if (navigation?.canGoBack?.()) {
+      navigation.goBack();
+    }
+  }, [onBack, navigation]);
 
   return (
     <View style={[styles.container, style]}>
-      {/* Left — Back button */}
-      <View style={styles.side}>
-        {showBack && (
-          <TouchableOpacity
-            style={styles.backButton}
-            onPress={onBack}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.backIcon}>‹</Text>
-          </TouchableOpacity>
-        )}
-      </View>
+      {alignLeft ? (
+        <>
+          <View style={styles.leftAlignedGroup}>
+            {showBack && (
+              <TouchableOpacity
+                style={styles.backBtnLeft}
+                onPress={handleBack}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                activeOpacity={0.6}
+              >
+                <Ionicons name="chevron-back" size={26} color={colors.textPrimary} />
+              </TouchableOpacity>
+            )}
+            {leftComponent}
+            {title ? (
+              <Text style={[styles.titleLeft, titleStyle]} numberOfLines={1}>
+                {title}
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.rightGroup}>
+            {rightComponent || (showNotification ? <NotificationIcon /> : null)}
+          </View>
+        </>
+      ) : (
+        <>
+          <View style={styles.side}>
+            {leftComponent ||
+              (showBack && (
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  onPress={handleBack}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  activeOpacity={0.6}
+                >
+                  <Ionicons name="chevron-back" size={26} color={colors.textPrimary} />
+                </TouchableOpacity>
+              ))}
+          </View>
 
-      {/* Center — Title */}
-      <Text style={styles.title} numberOfLines={1}>
-        {title}
-      </Text>
+          <Text style={[styles.titleCenter, titleStyle]} numberOfLines={1}>
+            {title}
+          </Text>
 
-      {/* Right — Custom component or Notification */}
-      <View style={[styles.side, styles.sideRight]}>
-        {rightComponent ? rightComponent : (showNotification ? <NotificationIcon /> : null)}
-      </View>
+          <View style={[styles.side, styles.sideRight]}>
+            {rightComponent || (showNotification ? <NotificationIcon /> : null)}
+          </View>
+        </>
+      )}
     </View>
   );
 }
 
-function createStyles(colors, spacing, borderRadius, insets, transparent, isDark) {
+function createStyles(colors, insets, transparent, showHairline, alignLeft) {
   return StyleSheet.create({
     container: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      paddingTop: insets.top + spacing[2],
-      paddingBottom: spacing[3],
-      paddingHorizontal: spacing[4],
-      backgroundColor: transparent ? 'transparent' : colors.glassBg,
-      borderBottomWidth: transparent ? 0 : 1,
-      borderBottomColor: colors.glassBorder,
-      ...Platform.select({
-        ios: {
-          shadowColor: isDark ? colors.primary : colors.shadowColor,
-          shadowOffset: { width: 0, height: isDark ? 0 : 1 },
-          shadowOpacity: isDark ? 0.08 : 0.06,
-          shadowRadius: isDark ? 12 : 4,
-        },
-        android: {
-          elevation: transparent ? 0 : 3,
-        },
-      }),
+      paddingTop: insets.top,
+      minHeight: insets.top + 46,
+      paddingHorizontal: 14,
+      backgroundColor: transparent ? 'transparent' : colors.background,
+      borderBottomWidth: transparent || !showHairline ? 0 : StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
+    },
+    leftAlignedGroup: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    backBtnLeft: {
+      width: 36,
+      height: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginLeft: -8,
+    },
+    titleLeft: {
+      fontSize: 21,
+      fontWeight: '700',
+      color: colors.textPrimary,
+      letterSpacing: -0.4,
+    },
+    rightGroup: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
     },
     side: {
-      width: 48,
+      minWidth: 64,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'flex-start',
+    },
+    sideRight: {
+      justifyContent: 'flex-end',
+    },
+    iconBtn: {
+      width: 40,
+      height: 40,
       alignItems: 'flex-start',
       justifyContent: 'center',
     },
-    sideRight: {
-      alignItems: 'flex-end',
-    },
-    backButton: {
-      width: 36,
-      height: 36,
-      borderRadius: borderRadius.md,
-      backgroundColor: colors.glassBg,
-      borderWidth: 1,
-      borderColor: colors.glassBorder,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    backIcon: {
-      fontSize: 28,
-      lineHeight: 32,
-      color: colors.primary,
-      fontWeight: '400',
-      marginTop: -2,
-    },
-    title: {
+    titleCenter: {
       flex: 1,
       textAlign: 'center',
-      fontSize: 17,
+      fontSize: 16,
       fontWeight: '700',
       color: colors.textPrimary,
-      letterSpacing: 0.3,
+      letterSpacing: -0.2,
     },
   });
 }

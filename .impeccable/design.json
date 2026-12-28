@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-28T17:55:00.000Z",
+  "title": "Design System: Cricket Social & Live Scoring",
+  "extensions": {
+    "colorMeta": {
+      "primary-blue": {
+        "role": "primary",
+        "displayName": "Instagram CTA Blue",
+        "canonical": "#0095F6",
+        "tonalRamp": ["#003A66", "#005999", "#0074CC", "#0095F6", "#4CB5F9", "#8AD0FB", "#C4E7FD", "#E7F3FF"]
+      },
+      "like-red": {
+        "role": "danger",
+        "displayName": "Like & Wicket Red",
+        "canonical": "#ED4956",
+        "tonalRamp": ["#5E141B", "#8F1F28", "#BD2C38", "#ED4956", "#F2747E", "#F69CA3", "#FAC4C9", "#FDECEE"]
+      },
+      "light-background": {
+        "role": "neutral",
+        "displayName": "Pure Light Ground",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#000000", "#262626", "#555555", "#737373", "#8E8E8E", "#DBDBDB", "#FAFAFA", "#FFFFFF"]
+      },
+      "dark-background": {
+        "role": "neutral",
+        "displayName": "OLED Dark Ground",
+        "canonical": "#000000",
+        "tonalRamp": ["#000000", "#121212", "#262626", "#3D3D3D", "#555555", "#737373", "#A8A8A8", "#FFFFFF"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Score Display", "purpose": "Live match score totals in feed, stories, and reels." },
+      "headline": { "displayName": "Screen Wordmark / Handle", "purpose": "Top navigation bar titles and profile handles." },
+      "body": { "displayName": "Feed Body", "purpose": "Captions, comments, player names, and pill labels." },
+      "label": { "displayName": "Metadata Label", "purpose": "Story ring labels, timestamps, and grid meta." }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "tab-bounce", "value": "spring(friction: 5, tension: 180)", "purpose": "Subtle scale bounce when switching bottom tabs." },
+      { "name": "double-tap-heart", "value": "spring(0.3 -> 1.18) + delay(220ms) + timing(0 opacity)", "purpose": "Animated heart burst on double-tap of feed card." },
+      { "name": "story-progress", "value": "timing(5000ms linear)", "purpose": "Top segmented progress indicator in StoryViewerModal." }
+    ],
+    "breakpoints": [
+      { "name": "mobile", "value": "390px" },
+      { "name": "tablet", "value": "768px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary Instagram CTA button used for Create, Follow, Accept, and Start Match.",
+      "html": "<button class=\"ds-btn-primary\">Follow</button>",
+      "css": ".ds-btn-primary { background: #0095F6; color: #FFFFFF; border: none; border-radius: 8px; padding: 8px 18px; font-size: 14px; font-weight: 600; cursor: pointer; } .ds-btn-primary:hover { background: #0074CC; }"
+    },
+    {
+      "name": "Secondary Pill Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Neutral chip button used for Edit profile, Share profile, and Following states.",
+      "html": "<button class=\"ds-btn-secondary\">Edit profile</button>",
+      "css": ".ds-btn-secondary { background: #EFEFEF; color: #000000; border: none; border-radius: 8px; padding: 8px 18px; font-size: 14px; font-weight: 600; cursor: pointer; } .ds-btn-secondary:hover { background: #DBDBDB; }"
+    },
+    {
+      "name": "Category Chip",
+      "kind": "chip",
+      "description": "Horizontal filter chip on Explore screen.",
+      "html": "<button class=\"ds-chip\">Live</button>",
+      "css": ".ds-chip { height: 30px; padding: 0 14px; border-radius: 8px; background: #EFEFEF; color: #000000; border: none; font-size: 13px; font-weight: 600; }"
+    },
+    {
+      "name": "Flat 5-Tab Bar",
+      "kind": "nav",
+      "description": "49px flat bottom bar with 0.5px top hairline border and 5 outline-to-filled icons.",
+      "html": "<nav class=\"ds-tabbar\"><span>Home</span><span>Explore</span><span>Create</span><span>Live</span><span>Profile</span></nav>",
+      "css": ".ds-tabbar { height: 49px; background: #FFFFFF; border-top: 0.5px solid #DBDBDB; display: flex; align-items: center; justify-content: space-around; font-size: 13px; color: #000000; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Matchday Editorial Feed",
+    "overview": "This system adopts the flat, structural minimal language of modern Instagram (2025/2026) for street and club cricket scoring.",
+    "keyCharacteristics": [
+      "Zero BlurView, zero neon glow, zero drop shadows.",
+      "Edge-to-edge full-width feed cards separated by 0.5px hairlines.",
+      "Tight 1.5px gutters on 3-column 3:4 match grids in Explore and Profile."
+    ],
+    "rules": [
+      { "name": "The Zero-Chrome Rule", "body": "Never apply BlurView, neon glows, or drop shadows to cards, headers, or tab bars.", "section": "colors" }
+    ],
+    "dos": [
+      "Do use StyleSheet.hairlineWidth (0.5px) dividers (#DBDBDB light / #262626 dark) for structural separation instead of card borders or shadows.",
+      "Do preserve both #FFFFFF light mode and #000000 OLED dark mode tokens across every screen and bottom sheet."
+    ],
+    "donts": [
+      "Don't reintroduce BlurView, neon hexes (#00F0FF, #BF5AF2), or floating borderRadius: 24 cards.",
+      "Don't wrap tab bars in floating pills or add glowing + circle buttons.",
+      "Don't use wide-letter-spaced all-caps eyebrow labels above headings."
+    ]
+  }
+}

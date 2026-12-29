@@ -1,7 +1,8 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "Cricket",
     "slug": "frontend",
+    "description": "Live cricket scoring, match feed, stories, reels, and player profiles.",
     "owner": "rampraveshkr",
     "scheme": "cricket-app",
     "version": "1.0.0",
@@ -15,23 +16,77 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.rampr.cricket",
+      "buildNumber": "1",
+      "usesAppleSignIn": true,
+      "associatedDomains": [
+        "applinks:cricket.app"
+      ],
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Allow Cricket to select your profile avatar photo.",
+        "NSCameraUsageDescription": "Allow Cricket to take a profile photo."
+      }
     },
-
     "android": {
       "package": "com.rampr.cricket",
+      "versionCode": 1,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "permissions": [
+        "POST_NOTIFICATIONS"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "cricket.app",
+              "pathPrefix": "/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        },
+        {
+          "action": "VIEW",
+          "data": [
+            {
+              "scheme": "cricket-app"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "Cricket",
+      "shortName": "Cricket",
+      "description": "Live cricket scoring, match stories, reels, and player profiles.",
+      "themeColor": "#0095F6",
+      "backgroundColor": "#FFFFFF"
     },
     "plugins": [
       "expo-web-browser",
+      "expo-apple-authentication",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Cricket to select a profile photo."
+        }
+      ],
       [
         "@react-native-google-signin/google-signin",
         {

@@ -1,42 +1,34 @@
-import { Audio } from 'expo-av';
+import {
+  triggerLightHaptic,
+  triggerMediumHaptic,
+  triggerSuccessHaptic,
+  triggerErrorHaptic,
+} from '~/utils/haptics';
 
-const SOUNDS = {
-  four: 'https://actions.google.com/sounds/v1/crowds/light_audience_applause.ogg',
-  six: 'https://actions.google.com/sounds/v1/crowds/female_cheer.ogg',
-  wicket: 'https://actions.google.com/sounds/v1/alarms/spaceship_alarm.ogg',
-};
-
-// Cache loaded sound objects
-const loadedSounds = {};
-
+/**
+ * Play feedback for key match events using cross-platform safe haptics
+ * without external network audio requests.
+ * @param {'four'|'six'|'wicket'|string} type
+ * @returns {Promise<void>}
+ */
 export const playSound = async (type) => {
   try {
-    const uri = SOUNDS[type];
-    if (!uri) return;
-
-    if (!loadedSounds[type]) {
-      const { sound } = await Audio.Sound.createAsync({ uri });
-      loadedSounds[type] = sound;
+    if (type === 'four') {
+      triggerMediumHaptic();
+    } else if (type === 'six') {
+      triggerSuccessHaptic();
+    } else if (type === 'wicket') {
+      triggerErrorHaptic();
+    } else if (type) {
+      triggerLightHaptic();
     }
-
-    // Play from beginning
-    await loadedSounds[type].replayAsync();
   } catch (err) {
-    console.warn(`[Audio] Failed to play sound for ${type}:`, err);
+    // Non-fatal feedback error
   }
 };
 
 /**
- * Unload all cached sound objects to free native audio resources.
+ * Safe cleanup stub preserved for existing callers.
+ * @returns {Promise<void>}
  */
-export const unloadSounds = async () => {
-  const entries = Object.entries(loadedSounds);
-  for (const [type, sound] of entries) {
-    delete loadedSounds[type];
-    try {
-      await sound?.unloadAsync();
-    } catch (err) {
-      console.warn(`[Audio] Failed to unload sound for ${type}:`, err);
-    }
-  }
-};
+export const unloadSounds = async () => {};

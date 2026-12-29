@@ -75,16 +75,32 @@ export function setupNotificationListeners() {
   let isMounted = true;
   let retryTimer = null;
 
-  const navigateToNotifications = () => {
-    if (!isMounted) return;
-    if (navigationRef.isReady()) {
+  const routeFromNotificationResponse = (response, attempts = 0) => {
+    if (!isMounted || !response) return;
+
+    const data = response?.notification?.request?.content?.data || {};
+    const { matchId, userId, type } = data;
+
+    if (!navigationRef.isReady()) {
+      if (attempts < 20) {
+        retryTimer = setTimeout(() => {
+          routeFromNotificationResponse(response, attempts + 1);
+        }, 250);
+      }
+      return;
+    }
+
+    const safeMatchId = typeof matchId === 'string' ? matchId.trim() : matchId;
+    const safeUserId = typeof userId === 'string' ? userId.trim() : userId;
+
+    if (type === 'notifications') {
       navigate(SCREENS.NOTIFICATIONS);
+    } else if (safeMatchId) {
+      navigate(SCREENS.LIVE_MATCH, { matchId: String(safeMatchId) });
+    } else if (safeUserId) {
+      navigate(SCREENS.USER_PROFILE, { userId: String(safeUserId) });
     } else {
-      retryTimer = setTimeout(() => {
-        if (isMounted) {
-          navigate(SCREENS.NOTIFICATIONS);
-        }
-      }, 300);
+      navigate(SCREENS.NOTIFICATIONS);
     }
   };
 
@@ -92,7 +108,7 @@ export function setupNotificationListeners() {
     Notifications.getLastNotificationResponseAsync()
       .then((response) => {
         if (isMounted && response) {
-          navigateToNotifications();
+          routeFromNotificationResponse(response);
         }
       })
       .catch((error) => {
@@ -100,21 +116,27 @@ export function setupNotificationListeners() {
       });
   }
 
-  const notificationListener = Notifications.addNotificationReceivedListener((notification) => {
-    console.log('Notification Received:', notification);
-  });
+  const notificationListener =
+    typeof Notifications.addNotificationReceivedListener === 'function'
+      ? Notifications.addNotificationReceivedListener((notification) => {
+          console.log('Notification Received:', notification?.request?.identifier);
+        })
+      : null;
 
-  const responseListener = Notifications.addNotificationResponseReceivedListener((response) => {
-    console.log('Notification Response:', response);
-    navigateToNotifications();
-  });
+  const responseListener =
+    typeof Notifications.addNotificationResponseReceivedListener === 'function'
+      ? Notifications.addNotificationResponseReceivedListener((response) => {
+          routeFromNotificationResponse(response);
+        })
+      : null;
 
   return () => {
     isMounted = false;
     if (retryTimer) {
       clearTimeout(retryTimer);
+      retryTimer = null;
     }
-    notificationListener.remove();
-    responseListener.remove();
+    notificationListener?.remove?.();
+    responseListener?.remove?.();
   };
 }

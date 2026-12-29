@@ -7,19 +7,23 @@ import {
   GOOGLE_WEB_CLIENT_ID,
 } from '@env';
 
+const readEnv = (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
+
 const isLocalWeb =
   Platform.OS === 'web' &&
   typeof window !== 'undefined' &&
   (window.location?.hostname === 'localhost' || window.location?.hostname === '127.0.0.1');
 
 const DEFAULT_HOST = Platform.OS === 'web' ? 'http://localhost:5000' : 'http://10.235.109.72:5000';
+const ENV_API_BASE_URL = readEnv(API_BASE_URL);
+const ENV_SOCKET_URL = readEnv(SOCKET_URL);
 
 export const ENV = {
   // Base API URL (on local web browser, route directly to localhost:5000 to match CORS & local server)
-  API_BASE_URL: isLocalWeb ? 'http://localhost:5000/api/v1' : (API_BASE_URL || `${DEFAULT_HOST}/api/v1`),
+  API_BASE_URL: isLocalWeb ? 'http://localhost:5000/api/v1' : (ENV_API_BASE_URL || `${DEFAULT_HOST}/api/v1`),
 
   // WebSocket URL for live match updates
-  SOCKET_URL: isLocalWeb ? 'http://localhost:5000' : (SOCKET_URL || DEFAULT_HOST),
+  SOCKET_URL: isLocalWeb ? 'http://localhost:5000' : (ENV_SOCKET_URL || DEFAULT_HOST),
 
   // App version
   APP_VERSION: '1.0.0',
@@ -27,11 +31,11 @@ export const ENV = {
   // Request timeout in milliseconds
   REQUEST_TIMEOUT: 10000,
 
-  // Google OAuth Client IDs (Loaded from .env)
+  // Google OAuth Client IDs (Loaded from .env safely)
   GOOGLE: {
-    ANDROID_CLIENT_ID: GOOGLE_ANDROID_CLIENT_ID,
-    IOS_CLIENT_ID: GOOGLE_IOS_CLIENT_ID,
-    WEB_CLIENT_ID: GOOGLE_WEB_CLIENT_ID,
+    ANDROID_CLIENT_ID: readEnv(GOOGLE_ANDROID_CLIENT_ID) || '',
+    IOS_CLIENT_ID: readEnv(GOOGLE_IOS_CLIENT_ID) || '',
+    WEB_CLIENT_ID: readEnv(GOOGLE_WEB_CLIENT_ID) || '',
   },
 };
 
@@ -70,6 +74,10 @@ export const SCREENS = {
   MATCH_LIST: 'MatchList',
   SCORECARD: 'Scorecard',
   SETTINGS: 'Settings',
+  PRIVACY_SECURITY: 'PrivacySecurity',
+  HELP_SUPPORT: 'HelpSupport',
+  ADMIN_MODERATION: 'AdminModeration',
+  ONBOARDING: 'Onboarding',
   PROFILE: 'Profile',
   USER_PROFILE: 'UserProfile',
   NOTIFICATIONS: 'Notifications',

@@ -5,6 +5,7 @@ const {
   getMatchById,
   startMatch,
   addBall,
+  undoBall,
   getPublicMatches,
   invitePlayer,
   playerResponse,
@@ -40,6 +41,7 @@ router.use(protect);
 router.post('/create', createMatch);
 router.patch('/:matchId/start', canScoreMatch, startMatch);
 router.post('/:matchId/ball', canScoreMatch, addBall);
+router.post('/:matchId/undo-ball', canScoreMatch, undoBall);
 
 // Social actions
 router.post('/:matchId/like', socialController.toggleLike);

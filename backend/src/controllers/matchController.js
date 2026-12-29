@@ -11,7 +11,23 @@ const MatchComment = require('../models/MatchComment');
 const Notification = require('../modules/notification/notification.model');
 const matchService = require('../services/matchService');
 const socialService = require('../services/socialService');
+const { getBlockedUserIds, isBlockedBetween } = require('../services/moderationService');
 const notificationService = require('../modules/notification/notification.service');
+
+/**
+ * Parse and validate bounded integer fields such as overs and maxPlayers.
+ */
+const parseBoundedInteger = (value, defaultValue, min, max) => {
+  if (value === undefined) return defaultValue;
+  if (value === null || typeof value === 'boolean' || (typeof value === 'string' && !value.trim())) {
+    return null;
+  }
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < min || num > max) {
+    return null;
+  }
+  return num;
+};
 
 /**
  * Extract canonical string identifier for a team roster player entry.
@@ -78,6 +94,16 @@ const createMatch = catchAsync(async (req, res) => {
     }
   }
 
+  const parsedOvers = parseBoundedInteger(overs, 20, 1, 100);
+  if (parsedOvers === null) {
+    return res.status(400).json(sendResponse(false, 'Overs must be an integer between 1 and 100'));
+  }
+
+  const parsedMaxPlayers = parseBoundedInteger(maxPlayers, 11, 1, 15);
+  if (parsedMaxPlayers === null) {
+    return res.status(400).json(sendResponse(false, 'maxPlayers must be an integer between 1 and 15'));
+  }
+
   const resolvedPlayers = [];
   const seenInviteUserIds = new Set();
   if (Array.isArray(players)) {
@@ -105,8 +131,8 @@ const createMatch = catchAsync(async (req, res) => {
     isPublic,
     toss,
     format: format || 'custom',
-    overs: overs || 20,
-    maxPlayers: maxPlayers || 11,
+    overs: parsedOvers,
+    maxPlayers: parsedMaxPlayers,
     players: resolvedPlayers,
     createdByUserId: req.user._id,
     activeScorer: req.user._id,
@@ -321,25 +347,61 @@ const addBall = catchAsync(async (req, res) => {
 });
 
 /**
+ * @desc    Undo the last ball of the current innings
+ * @route   POST /api/v1/matches/:matchId/undo-ball
+ * @access  Private (Scorer/Creator)
+ */
+const undoBall = catchAsync(async (req, res) => {
+  const match = req.match || (await Match.findOne({ matchId: req.params.matchId }));
+
+  if (!match) {
+    return res.status(404).json(sendResponse(false, 'Match not found'));
+  }
+
+  const updatedMatch = matchService.undoLastBall(match);
+  await updatedMatch.save();
+
+  const enrichedMatch = matchService.enrichMatchWithNames(updatedMatch);
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(updatedMatch.matchId).emit('score-updated', enrichedMatch);
+  }
+
+  res.status(200).json(sendResponse(true, 'Last ball undone successfully', enrichedMatch));
+});
+
+/**
  * @desc    Get public matches
  * @route   GET /api/v1/matches/public
  * @access  Public
  */
 const getPublicMatches = catchAsync(async (req, res) => {
-  const page = parseInt(req.query.page, 10) || 1;
-  const limit = parseInt(req.query.limit, 10) || 24;
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 24));
   const skip = (page - 1) * limit;
 
-  const matches = await Match.find({ isPublic: true })
-    .populate('createdByUserId', 'name avatar')
-    .populate('scorers', 'name avatar')
-    .populate('scorerRequests.userId', 'name avatar')
-    .sort('-createdAt')
-    .skip(skip)
-    .limit(limit);
+  const filter = { isPublic: true };
+  if (req.user?._id) {
+    const blockedIds = await getBlockedUserIds(req.user._id);
+    if (blockedIds.length > 0) {
+      filter.createdByUserId = { $nin: blockedIds };
+    }
+  }
+
+  const [matches, total] = await Promise.all([
+    Match.find(filter)
+      .select('-balls')
+      .populate('createdByUserId', 'name avatar')
+      .populate('scorers', 'name avatar')
+      .populate('scorerRequests.userId', 'name avatar')
+      .sort('-createdAt')
+      .skip(skip)
+      .limit(limit),
+    Match.countDocuments(filter),
+  ]);
 
   const enrichedMatches = await socialService.enrichMatchesWithSocial(matches, req.user?._id || null);
-  const total = await Match.countDocuments({ isPublic: true });
 
   res.status(200).json(sendResponse(true, 'Public matches fetched successfully', {
     matches: enrichedMatches,
@@ -462,6 +524,37 @@ const requestScorer = catchAsync(async (req, res) => {
 
   if (match.scorers.some((sId) => sId.toString() === userIdStr)) {
     return res.status(400).json(sendResponse(false, 'You are already a scorer'));
+  }
+
+  if (!match.isPublic) {
+    const playerProfile = await PlayerProfile.findOne({ userId: req.user._id }).select('_id');
+    const profileIdStr = playerProfile?._id?.toString();
+
+    const isInvitedPlayer =
+      Array.isArray(match.players) &&
+      match.players.some((p) => {
+        const pid = p.playerId?.toString();
+        return pid === userIdStr || (profileIdStr && pid === profileIdStr);
+      });
+
+    const isTeamPlayer =
+      Array.isArray(match.teams) &&
+      match.teams.some(
+        (team) =>
+          Array.isArray(team.players) &&
+          team.players.some((p) => {
+            const pid = p.playerId?.toString();
+            return pid === userIdStr || (profileIdStr && pid === profileIdStr);
+          })
+      );
+
+    if (!isInvitedPlayer && !isTeamPlayer) {
+      return res.status(403).json(sendResponse(false, 'Not authorized to request scorer access for a private match'));
+    }
+  }
+
+  if (match.createdByUserId && (await isBlockedBetween(req.user._id, match.createdByUserId))) {
+    return res.status(403).json(sendResponse(false, 'Cannot request scorer access due to a user block'));
   }
 
   const existingRequest = match.scorerRequests.find(
@@ -916,6 +1009,7 @@ module.exports = {
   getMatchById,
   startMatch,
   addBall,
+  undoBall,
   getPublicMatches,
   invitePlayer,
   playerResponse,

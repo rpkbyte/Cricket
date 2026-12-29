@@ -19,6 +19,7 @@ const notificationSchema = new mongoose.Schema(
         'match_like',
         'match_comment',
         'follow',
+        'follow_request',
         'info',
       ],
     },

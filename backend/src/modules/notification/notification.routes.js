@@ -8,6 +8,7 @@ const router = express.Router();
 router.use(protect);
 
 router.get('/', notificationController.getNotifications);
+router.patch('/read-all', notificationController.markAllAsRead);
 router.patch('/:id/read', notificationController.markAsRead);
 router.patch('/:id/action', notificationController.handleAction);
 

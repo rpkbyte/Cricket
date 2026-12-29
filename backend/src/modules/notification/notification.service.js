@@ -56,7 +56,10 @@ const sendNotification = async ({
       message,
       matchId,
       meta,
-      status: (type === 'player_invite' || type === 'scorer_request') ? 'pending' : 'none'
+      status:
+        type === 'player_invite' || type === 'scorer_request' || type === 'follow_request'
+          ? 'pending'
+          : 'none'
     });
 
     // 3. Send Push Notifications (FCM or Expo)

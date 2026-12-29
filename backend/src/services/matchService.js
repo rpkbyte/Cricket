@@ -73,6 +73,17 @@ const VALID_EXTRAS = [null, undefined, 'wide', 'noBall', 'bye', 'legBye'];
 const VALID_WICKET_TYPES = ['bowled', 'caught', 'lbw', 'runOut', 'stumped', 'hitWicket', 'retired'];
 
 /**
+ * Format a ball record into its short display token for `currentOver`.
+ */
+function formatBallDisplay(ball) {
+  const totalBallRuns = (ball.runs || 0) + (ball.extraRuns || 0);
+  if (ball.wicket) return 'W';
+  if (ball.extra === 'wide') return totalBallRuns > 0 ? `${totalBallRuns}WD` : 'WD';
+  if (ball.extra === 'noBall') return totalBallRuns > 0 ? `${totalBallRuns}NB` : 'NB';
+  return String(totalBallRuns);
+}
+
+/**
  * Determine batting and bowling teams for the current innings using toss and innings number.
  *
  * @param {Object} match - Match document or plain match object
@@ -312,13 +323,7 @@ const matchService = {
       match.currentOver = [];
     }
 
-    const totalBallRuns = (runs || 0) + (extraRuns || 0);
-    let ballText = String(totalBallRuns);
-    if (wicket) ballText = 'W';
-    else if (extra === 'wide') ballText = totalBallRuns > 0 ? `${totalBallRuns}WD` : 'WD';
-    else if (extra === 'noBall') ballText = totalBallRuns > 0 ? `${totalBallRuns}NB` : 'NB';
-
-    match.currentOver.push(ballText);
+    match.currentOver.push(formatBallDisplay(ballRecord));
 
     if (overCompleted) {
       match.currentOver = [];
@@ -332,6 +337,98 @@ const matchService = {
       match.current.freeHit = false;
     }
     // If it's a wide, freeHit remains true if it was already true
+
+    return match;
+  },
+
+  /**
+   * Undo the last ball of the current innings when match is live or in break and not finalized.
+   * Recomputes score, currentOver, target, freeHit, status, and restores striker/nonStriker/bowler IDs.
+   * @param {Object} match Mongoose Match document
+   * @returns {Object} updated match object
+   */
+  undoLastBall: (match) => {
+    if (!match) {
+      throw new AppError('Match not found', 404);
+    }
+    if (match.finalizedAt) {
+      throw new AppError('Cannot undo ball in a finalized match', 400);
+    }
+    if (!['live', 'break'].includes(match.status)) {
+      throw new AppError('Can only undo balls while match is live or in innings break', 400);
+    }
+    if (!Array.isArray(match.balls) || match.balls.length === 0) {
+      throw new AppError('No balls to undo', 400);
+    }
+
+    const currentInnings = match.innings || 1;
+    const lastBall = match.balls[match.balls.length - 1];
+    if ((lastBall.innings || 1) !== currentInnings) {
+      throw new AppError('No balls in the current innings to undo', 400);
+    }
+
+    const poppedBall = match.balls.pop();
+    const remainingInningsBalls = match.balls.filter((b) => (b.innings || 1) === currentInnings);
+
+    const computed = computeMatchState(
+      remainingInningsBalls,
+      match.overs || 20,
+      match.maxPlayers || 11,
+      currentInnings === 2 ? (match.target ?? null) : null
+    );
+
+    const completedOvers = Math.floor(computed.legalBalls / 6);
+    const ballsInOver = computed.legalBalls % 6;
+
+    match.score = {
+      runs: computed.totalRuns,
+      wickets: computed.wickets,
+      overs: completedOvers,
+      balls: ballsInOver,
+    };
+
+    match.currentOver = remainingInningsBalls
+      .filter((b) => b.over === completedOvers)
+      .map(formatBallDisplay);
+
+    let freeHit = false;
+    for (const b of remainingInningsBalls) {
+      if (b.extra === 'noBall') {
+        freeHit = true;
+      } else if (b.extra !== 'wide') {
+        freeHit = false;
+      }
+    }
+
+    if (!match.current) match.current = {};
+    match.current.strikerId = poppedBall.strikerId;
+    match.current.nonStrikerId = poppedBall.nonStrikerId ?? null;
+    match.current.bowlerId = poppedBall.bowlerId;
+    match.current.freeHit = freeHit;
+
+    const { battingTeam } = getInningsTeams(match);
+    const rawTeamSize = battingTeam?.players?.length;
+    const teamSize =
+      typeof rawTeamSize === 'number' && rawTeamSize > 0 ? rawTeamSize : (match.maxPlayers || 11);
+    const allOutThreshold = teamSize <= 1 ? 1 : Math.min(teamSize, match.maxPlayers || 11) - 1;
+
+    if (currentInnings === 1) {
+      const isInnings1Done =
+        completedOvers >= (match.overs || 20) || computed.wickets >= allOutThreshold;
+      if (!isInnings1Done) {
+        match.target = null;
+        match.status = 'live';
+      }
+    } else {
+      const isChaseWon = Boolean(match.target && computed.totalRuns >= match.target);
+      const isInnings2Done =
+        isChaseWon ||
+        completedOvers >= (match.overs || 20) ||
+        computed.wickets >= allOutThreshold;
+      if (!isInnings2Done) {
+        match.status = 'live';
+      }
+    }
 
     return match;
   },

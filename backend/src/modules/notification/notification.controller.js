@@ -51,6 +51,28 @@ exports.markAsRead = async (req, res) => {
 };
 
 /**
+ * Mark all notifications as read for the authenticated user
+ */
+exports.markAllAsRead = async (req, res) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const result = await Notification.updateMany(
+      { userId, read: false },
+      { read: true }
+    );
+
+    res.status(200).json(
+      sendResponse(true, 'All notifications marked as read', {
+        modifiedCount: result.modifiedCount ?? result.nModified ?? 0,
+      })
+    );
+  } catch (error) {
+    logger.error('Error marking all notifications as read:', error);
+    res.status(500).json(sendResponse(false, 'Error marking all notifications as read'));
+  }
+};
+
+/**
  * Handle actionable notifications (accept/reject)
  */
 exports.handleAction = async (req, res) => {
@@ -127,6 +149,19 @@ exports.handleAction = async (req, res) => {
       }
     }
 
+    if (notification.type === 'follow_request' && notification.meta?.requestId) {
+      const moderationService = require('../../services/moderationService');
+      await moderationService.respondToFollowRequest(
+        req.user,
+        notification.meta.requestId,
+        action
+      );
+      const updatedNotification = await Notification.findById(notification._id);
+      return res.status(200).json(
+        sendResponse(true, 'Notification action processed', { notification: updatedNotification || notification })
+      );
+    }
+
     notification.status = action;
     notification.read = true;
     await notification.save();
@@ -142,7 +177,7 @@ exports.handleAction = async (req, res) => {
           title: `Invitation ${action}`,
           message: `${req.user.name} has ${action} your invitation.`,
           matchId: notification.matchId,
-          meta: { responderId: userId, action }
+          meta: { matchId: match?.matchId || '', responderId: userId, action }
         });
       } else if (notification.type === 'scorer_request') {
         const requesterId = notification.meta?.requesterId;
@@ -153,7 +188,7 @@ exports.handleAction = async (req, res) => {
             title: `Scorer Request ${action}`,
             message: `Your request to score match ${match?.matchId || ''} was ${action}`,
             matchId: notification.matchId,
-            meta: { status: action, creatorId: userId }
+            meta: { matchId: match?.matchId || '', status: action, creatorId: userId }
           });
         }
       }

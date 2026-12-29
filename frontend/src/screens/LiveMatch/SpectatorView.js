@@ -21,10 +21,8 @@ const SpectatorView = ({
   blinkAnim,
   canScore = false,
   hasRequestedScorer = false,
-  isPreviewMode = false,
   requestingScorer = false,
   onRequestScorer,
-  onOpenScorerPreview,
 }) => {
   const [selectedTeamTab, setSelectedTeamTab] = useState(0);
 
@@ -202,8 +200,8 @@ const SpectatorView = ({
         </View>
       )}
 
-      {/* Spectator Actions: Request to Score or Preview Scorer UI */}
-      {!canScore && !isPreviewMode && currentMatch?.status !== 'completed' && (
+      {/* Spectator Actions: Request to Score */}
+      {!canScore && currentMatch?.status !== 'completed' && (
         <View style={[styles.scorerBanner, { borderBottomColor: colors.hairline }]}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.scorerBannerTitle, { color: colors.textPrimary }]}>
@@ -212,7 +210,7 @@ const SpectatorView = ({
             <Text style={[styles.scorerBannerSub, { color: colors.textSecondary }]}>
               {hasRequestedScorer
                 ? 'Waiting for the match host to approve your request.'
-                : 'Ask host for live scoring access or preview scorer controls.'}
+                : 'Request live scoring access from the match host.'}
             </Text>
           </View>
           <View style={styles.scorerBannerBtns}>
@@ -230,17 +228,9 @@ const SpectatorView = ({
                   { color: hasRequestedScorer ? colors.textSecondary : '#FFFFFF' },
                 ]}
               >
-                {hasRequestedScorer ? 'Pending' : requestingScorer ? '...' : 'Request'}
+                {hasRequestedScorer ? 'Pending' : requestingScorer ? '...' : 'Request to Score'}
               </Text>
             </TouchableOpacity>
-            {onOpenScorerPreview && (
-              <TouchableOpacity
-                style={[styles.scorerActionPill, { backgroundColor: colors.chipBg }]}
-                onPress={onOpenScorerPreview}
-              >
-                <Text style={[styles.scorerActionText, { color: colors.textPrimary }]}>Preview</Text>
-              </TouchableOpacity>
-            )}
           </View>
         </View>
       )}

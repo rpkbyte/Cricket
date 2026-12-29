@@ -47,15 +47,6 @@ import MatchOptionsSheetModal from '~/components/MatchOptionsSheetModal';
 import ScorersSheetModal from '~/components/ScorersSheetModal';
 import { formatOvers, formatCompactCount, toHandle } from '~/utils/helpers';
 import { triggerLightHaptic } from '~/utils/haptics';
-import {
-  createPreviewMatch,
-  applyPreviewBall,
-  applyPreviewStartMatch,
-  applyPreviewToggleBreak,
-  applyPreviewStartSecondInnings,
-  applyPreviewSetPlayer,
-  applyPreviewRespondScorer,
-} from '~/utils/scorerPreview';
 
 import ScoringView from './LiveMatch/ScoringView';
 import SpectatorView from './LiveMatch/SpectatorView';
@@ -78,7 +69,7 @@ const getActionErrorMessage = (err, fallback = 'Action failed') =>
  * - Tab 4 (`LiveTab`, no route matchId): Vertical full-screen Reels-style live match stream
  *   with right-side action rail and 1-tap transition into full Scoring/Spectator view.
  * - Stack detail (`LiveMatch`, with matchId): Real-time Scoring Center, Scorer Requests
- *   management, Spectator Scoreboard, and interactive local Scorer Preview mode.
+ *   management, and Spectator Scoreboard.
  */
 function LiveMatchScreen() {
   const { colors, spacing, borderRadius, isDark } = useTheme();
@@ -108,10 +99,6 @@ function LiveMatchScreen() {
   const [viewportHeight, setViewportHeight] = useState(640);
   const [commentMatch, setCommentMatch] = useState(null);
   const [optionsMatch, setOptionsMatch] = useState(null);
-
-  // Scorer Preview sandbox state
-  const [previewScorerMode, setPreviewScorerMode] = useState(Boolean(route.params?.previewScorer));
-  const [previewMatch, setPreviewMatch] = useState(null);
 
   // Scorers management & request states
   const [scorersSheetVisible, setScorersSheetVisible] = useState(false);
@@ -179,20 +166,6 @@ function LiveMatchScreen() {
   }, [dispatch, matchId]);
 
   useEffect(() => {
-    setPreviewScorerMode(Boolean(route.params?.previewScorer));
-    if (!route.params?.previewScorer) {
-      setPreviewMatch(null);
-    }
-  }, [route.params?.previewScorer, matchId]);
-
-  useEffect(() => {
-    if (previewScorerMode && !previewMatch && (currentMatch || !matchId)) {
-      setPreviewMatch(createPreviewMatch(currentMatch));
-      setViewMode('scoring');
-    }
-  }, [previewScorerMode, previewMatch, currentMatch, matchId]);
-
-  useEffect(() => {
     return () => {
       if (route.params?.matchId) {
         dispatch(resetMatch());
@@ -230,13 +203,7 @@ function LiveMatchScreen() {
     }, [matchId, fetchLiveMatches])
   );
 
-  // Active match object (live Redux match vs local Scorer Preview sandbox)
-  const effectiveMatch = previewScorerMode ? previewMatch || currentMatch : currentMatch;
-  const effectiveOver = previewScorerMode
-    ? effectiveMatch?.currentOver || []
-    : currentOver;
-
-  // Role detection for live match vs preview sandbox
+  // Role detection for live match
   const currentUserId = currentUser?._id?.toString();
   const creatorId = (currentMatch?.createdByUserId?._id || currentMatch?.createdByUserId)?.toString();
   const isCreator = !!currentUserId && !!creatorId && creatorId === currentUserId;
@@ -250,39 +217,17 @@ function LiveMatchScreen() {
       (r) => (r.userId?._id || r.userId)?.toString() === currentUserId && r.status === 'pending'
     );
 
-  const effectiveCanScore = previewScorerMode || canScore;
-  const effectiveIsCreator = previewScorerMode || isCreator;
-  const pendingRequestsCount = (effectiveMatch?.scorerRequests || []).filter(
+  const pendingRequestsCount = (currentMatch?.scorerRequests || []).filter(
     (r) => r.status === 'pending'
   ).length;
 
   useEffect(() => {
-    if (previewScorerMode) {
-      setViewMode('scoring');
-    } else {
-      setViewMode(canScore ? 'scoring' : 'spectator');
-    }
-  }, [canScore, previewScorerMode]);
+    setViewMode(canScore ? 'scoring' : 'spectator');
+  }, [canScore]);
 
   useEffect(() => {
     setLastPromptedOver(-1);
-  }, [matchId, effectiveMatch?.innings, previewScorerMode]);
-
-  const enterScorerPreview = () => {
-    triggerLightHaptic();
-    setLastPressed(null);
-    setPreviewMatch(createPreviewMatch(currentMatch));
-    setPreviewScorerMode(true);
-    setViewMode('scoring');
-  };
-
-  const exitScorerPreview = () => {
-    setLastPressed(null);
-    setPreviewScorerMode(false);
-    setPreviewMatch(null);
-    setActionModal((prev) => ({ ...prev, visible: false }));
-    setViewMode(canScore ? 'scoring' : 'spectator');
-  };
+  }, [matchId, currentMatch?.innings]);
 
   const resetWicketModal = () => setWicketModal(INITIAL_WICKET_MODAL);
 
@@ -292,11 +237,11 @@ function LiveMatchScreen() {
   };
 
   const getBattingTeamIdx = () => {
-    if (typeof effectiveMatch?.battingTeamIndex === 'number') {
-      return effectiveMatch.battingTeamIndex;
+    if (typeof currentMatch?.battingTeamIndex === 'number') {
+      return currentMatch.battingTeamIndex;
     }
-    if (!effectiveMatch?.teams || effectiveMatch.teams.length < 2) return 0;
-    const { toss, teams, innings } = effectiveMatch;
+    if (!currentMatch?.teams || currentMatch.teams.length < 2) return 0;
+    const { toss, teams, innings } = currentMatch;
     let firstBattingIdx = 0;
     if (toss?.winner && toss?.decision) {
       const isWinnerBatting = toss.decision === 'bat';
@@ -307,36 +252,36 @@ function LiveMatchScreen() {
   };
 
   const getPlayersForRole = (role) => {
-    if (!effectiveMatch?.teams || effectiveMatch.teams.length < 2) return [];
+    if (!currentMatch?.teams || currentMatch.teams.length < 2) return [];
     const battingTeamIdx = getBattingTeamIdx();
     const bowlingTeamIdx = battingTeamIdx === 0 ? 1 : 0;
     const teamIdx = role === 'bowler' ? bowlingTeamIdx : battingTeamIdx;
-    return effectiveMatch.teams[teamIdx]?.players || [];
+    return currentMatch.teams[teamIdx]?.players || [];
   };
 
   const getTeamNameForRole = (role) => {
-    if (!effectiveMatch?.teams || effectiveMatch.teams.length < 2) return '';
+    if (!currentMatch?.teams || currentMatch.teams.length < 2) return '';
     const battingTeamIdx = getBattingTeamIdx();
     const bowlingTeamIdx = battingTeamIdx === 0 ? 1 : 0;
     const teamIdx = role === 'bowler' ? bowlingTeamIdx : battingTeamIdx;
-    return effectiveMatch.teams[teamIdx]?.name || '';
+    return currentMatch.teams[teamIdx]?.name || '';
   };
 
   const battingPlayersCount = getPlayersForRole('striker').length;
   const maxAllowedWickets = Math.max(
     1,
-    Math.min(effectiveMatch?.maxPlayers || 11, battingPlayersCount || effectiveMatch?.maxPlayers || 11) - 1
+    Math.min(currentMatch?.maxPlayers || 11, battingPlayersCount || currentMatch?.maxPlayers || 11) - 1
   );
-  const isAllOut = (effectiveMatch?.score?.wickets || 0) >= maxAllowedWickets;
+  const isAllOut = (currentMatch?.score?.wickets || 0) >= maxAllowedWickets;
   const needsNonStriker =
-    battingPlayersCount >= 2 && !isAllOut && !effectiveMatch?.current?.nonStrikerId;
+    battingPlayersCount >= 2 && !isAllOut && !currentMatch?.current?.nonStrikerId;
 
   useEffect(() => {
-    if (viewMode === 'scoring' && effectiveMatch?.status === 'live') {
-      const legalBalls = effectiveMatch?.computed?.legalBalls || 0;
-      const totalOvers = effectiveMatch?.overs || 20;
+    if (viewMode === 'scoring' && currentMatch?.status === 'live') {
+      const legalBalls = currentMatch?.computed?.legalBalls || 0;
+      const totalOvers = currentMatch?.overs || 20;
 
-      if (!effectiveMatch?.current?.strikerId && !actionModal.visible && replacingPlayer?.role !== 'striker') {
+      if (!currentMatch?.current?.strikerId && !actionModal.visible && replacingPlayer?.role !== 'striker') {
         setActionModal({
           visible: true,
           type: 'striker',
@@ -368,22 +313,22 @@ function LiveMatchScreen() {
           });
         }
       }
-    } else if (actionModal.visible && effectiveMatch?.status !== 'live') {
+    } else if (actionModal.visible && currentMatch?.status !== 'live') {
       setActionModal((prev) => ({ ...prev, visible: false }));
     }
   }, [
-    effectiveMatch?.current?.strikerId,
-    effectiveMatch?.current?.nonStrikerId,
-    effectiveMatch?.computed?.legalBalls,
-    effectiveMatch?.score?.wickets,
+    currentMatch?.current?.strikerId,
+    currentMatch?.current?.nonStrikerId,
+    currentMatch?.computed?.legalBalls,
+    currentMatch?.score?.wickets,
     viewMode,
-    effectiveMatch?.status,
+    currentMatch?.status,
     needsNonStriker,
   ]);
 
   const isCurrentPlayer = (player, role) => {
     const pid = getPlayerId(player);
-    const cur = effectiveMatch?.current;
+    const cur = currentMatch?.current;
     if (role === 'striker') return pid === cur?.strikerId;
     if (role === 'nonStriker') return pid === cur?.nonStrikerId;
     if (role === 'bowler') return pid === cur?.bowlerId;
@@ -392,14 +337,14 @@ function LiveMatchScreen() {
 
   const isOnField = (player) => {
     const pid = getPlayerId(player);
-    const cur = effectiveMatch?.current;
+    const cur = currentMatch?.current;
     return pid === cur?.strikerId || pid === cur?.nonStrikerId || pid === cur?.bowlerId;
   };
 
   const handleAddBall = async (ballData) => {
-    if (!matchId && !previewScorerMode) return false;
-    if (effectiveMatch?.status === 'live') {
-      if (!effectiveMatch?.current?.strikerId) {
+    if (!matchId) return false;
+    if (currentMatch?.status === 'live') {
+      if (!currentMatch?.current?.strikerId) {
         setExtraBallModal({ visible: false, type: null });
         resetWicketModal();
         setActionModal({
@@ -432,12 +377,6 @@ function LiveMatchScreen() {
       : ballData.extra
         ? ballData.extra.toUpperCase()
         : ballData.runs;
-
-    if (previewScorerMode) {
-      setLastPressed(label);
-      setPreviewMatch((prev) => applyPreviewBall(prev, ballData));
-      return true;
-    }
 
     try {
       setLastPressed(label);
@@ -486,7 +425,7 @@ function LiveMatchScreen() {
 
   const handleOutPlayerSelect = async (role) => {
     const outPlayerId =
-      role === 'striker' ? effectiveMatch?.current?.strikerId : effectiveMatch?.current?.nonStrikerId;
+      role === 'striker' ? currentMatch?.current?.strikerId : currentMatch?.current?.nonStrikerId;
     const ok = await handleAddBall({
       runs: 0,
       extra: wicketModal.extra,
@@ -499,10 +438,6 @@ function LiveMatchScreen() {
   };
 
   const handleStartMatch = async () => {
-    if (previewScorerMode) {
-      setPreviewMatch((prev) => applyPreviewStartMatch(prev));
-      return;
-    }
     if (!matchId) return;
     try {
       await dispatch(startMatchThunk(matchId)).unwrap();
@@ -512,14 +447,8 @@ function LiveMatchScreen() {
   };
 
   const handleReplace = async (player) => {
-    if (!replacingPlayer) return;
+    if (!matchId || !replacingPlayer) return;
     const playerId = getPlayerId(player);
-    if (previewScorerMode) {
-      setPreviewMatch((prev) => applyPreviewSetPlayer(prev, { role: replacingPlayer.role, playerId }));
-      setReplacingPlayer(null);
-      return;
-    }
-    if (!matchId) return;
     try {
       await dispatch(
         setCurrentPlayersThunk({
@@ -534,10 +463,6 @@ function LiveMatchScreen() {
   };
 
   const handleTakeBreak = async () => {
-    if (previewScorerMode) {
-      setPreviewMatch((prev) => applyPreviewToggleBreak(prev));
-      return;
-    }
     if (!matchId) return;
     try {
       await dispatch(takeBreakThunk(matchId)).unwrap();
@@ -547,10 +472,6 @@ function LiveMatchScreen() {
   };
 
   const handleStartSecondInnings = async () => {
-    if (previewScorerMode) {
-      setPreviewMatch((prev) => applyPreviewStartSecondInnings(prev));
-      return;
-    }
     if (!matchId) return;
     try {
       await dispatch(startSecondInningsThunk(matchId)).unwrap();
@@ -563,10 +484,7 @@ function LiveMatchScreen() {
     const targetId = targetMatch?.matchId || matchId;
     if (!targetId) return;
     if (!isLoggedIn) {
-      Alert.alert(
-        'Sign in required',
-        'Sign in with Google on mobile to send a live scorer request, or tap Preview to try all Scorer controls right here.'
-      );
+      Alert.alert('Sign in required', 'Sign in on the Profile tab to request scorer access.');
       return;
     }
     setRequestingScorer(true);
@@ -584,10 +502,6 @@ function LiveMatchScreen() {
   };
 
   const handleRespondScorerRequest = async (userId, status) => {
-    if (previewScorerMode) {
-      setPreviewMatch((prev) => applyPreviewRespondScorer(prev, { userId, status }));
-      return;
-    }
     if (!matchId || !userId) return;
     setRespondingUserId(userId);
     try {
@@ -656,7 +570,7 @@ function LiveMatchScreen() {
   };
 
   // ─── TAB 4: Vertical Full-Screen Reels-Style Live Match Stream ───────────────
-  if (!matchId && !previewScorerMode) {
+  if (!matchId) {
     return (
       <View
         style={styles.reelsScreen}
@@ -902,8 +816,8 @@ function LiveMatchScreen() {
     );
   }
 
-  // ─── MATCH DETAIL VIEW (Scoring Center / Scorer Preview / Scoreboard) ──────
-  if (isLoading && !effectiveMatch) {
+  // ─── MATCH DETAIL VIEW (Scoring Center / Live Scoreboard) ──────────────────
+  if (isLoading && !currentMatch) {
     return (
       <View style={[styles.safeArea, styles.centered, { backgroundColor: colors.background }]}>
         <ActivityIndicator size="small" color={colors.textSecondary} />
@@ -911,7 +825,7 @@ function LiveMatchScreen() {
     );
   }
 
-  if (!effectiveMatch && !isLoading) {
+  if (!currentMatch && !isLoading) {
     return (
       <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
         <Header title="Match Not Found" showBack onBack={handleGoBack} />
@@ -940,20 +854,12 @@ function LiveMatchScreen() {
       />
 
       <Header
-        title={
-          previewScorerMode
-            ? viewMode === 'scoring'
-              ? 'Scorer Demo'
-              : 'Scoreboard'
-            : viewMode === 'scoring'
-              ? 'Scoring Center'
-              : 'Live Scoreboard'
-        }
+        title={viewMode === 'scoring' ? 'Scoring Center' : 'Live Scoreboard'}
         showBack
         onBack={handleGoBack}
         rightComponent={
           <View style={styles.headerRight}>
-            {effectiveCanScore ? (
+            {canScore && (
               <>
                 <TouchableOpacity
                   onPress={() => setScorersSheetVisible(true)}
@@ -981,30 +887,11 @@ function LiveMatchScreen() {
                   </Text>
                 </TouchableOpacity>
               </>
-            ) : (
-              <TouchableOpacity
-                onPress={enterScorerPreview}
-                style={styles.modeSwitchPill}
-              >
-                <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
-                <Text style={[styles.modeSwitchText, { color: colors.primary }]}>Preview</Text>
-              </TouchableOpacity>
             )}
             <NotificationIcon />
           </View>
         }
       />
-
-      {previewScorerMode && (
-        <View style={[styles.previewStrip, { backgroundColor: colors.primaryContainer, borderBottomColor: colors.hairline }]}>
-          <Text style={[styles.previewStripText, { color: colors.textPrimary }]} numberOfLines={2}>
-            Scorer Sandbox: Try 0–6, Wide, No Ball, Wicket, Player Picker, Break & Scorers Sheet locally.
-          </Text>
-          <TouchableOpacity onPress={exitScorerPreview} style={styles.exitPreviewBtn}>
-            <Text style={[styles.exitPreviewText, { color: colors.primary }]}>Exit</Text>
-          </TouchableOpacity>
-        </View>
-      )}
 
       <ScrollView
         style={styles.scroll}
@@ -1013,12 +900,12 @@ function LiveMatchScreen() {
       >
         {viewMode === 'scoring' ? (
           <ScoringView
-            currentMatch={effectiveMatch}
+            currentMatch={currentMatch}
             score={score}
-            currentOver={effectiveOver}
+            currentOver={currentOver}
             lastPressed={lastPressed}
-            isLoading={!previewScorerMode && isLoading}
-            isCreator={effectiveIsCreator}
+            isLoading={isLoading}
+            isCreator={isCreator}
             pendingRequestsCount={pendingRequestsCount}
             onAddBall={handleAddBall}
             onExtraPress={(type) => setExtraBallModal({ visible: true, type })}
@@ -1035,21 +922,19 @@ function LiveMatchScreen() {
           />
         ) : (
           <SpectatorView
-            currentMatch={effectiveMatch}
+            currentMatch={currentMatch}
             score={score}
-            currentOver={effectiveOver}
+            currentOver={currentOver}
             target={target}
             colors={colors}
             spacing={spacing}
             borderRadius={borderRadius}
             isDark={isDark}
             blinkAnim={blinkAnim}
-            canScore={effectiveCanScore}
+            canScore={canScore}
             hasRequestedScorer={hasRequestedScorer}
-            isPreviewMode={previewScorerMode}
             requestingScorer={requestingScorer}
             onRequestScorer={() => handleRequestScorer(currentMatch)}
-            onOpenScorerPreview={enterScorerPreview}
           />
         )}
       </ScrollView>
@@ -1057,8 +942,8 @@ function LiveMatchScreen() {
       {/* Scorers & Requests Sheet */}
       <ScorersSheetModal
         visible={scorersSheetVisible}
-        match={effectiveMatch}
-        isCreator={effectiveIsCreator}
+        match={currentMatch}
+        isCreator={isCreator}
         respondingUserId={respondingUserId}
         onClose={() => setScorersSheetVisible(false)}
         onRespondRequest={handleRespondScorerRequest}
@@ -1103,14 +988,14 @@ function LiveMatchScreen() {
                 const pid = getPlayerId(item);
                 const isCurrent = isCurrentPlayer(item, replacingPlayer?.role);
                 const onField = isOnField(item);
-                const stats = effectiveMatch?.scorecard?.batting?.[pid];
+                const stats = currentMatch?.scorecard?.batting?.[pid];
                 const isOut =
                   (replacingPlayer?.role === 'striker' || replacingPlayer?.role === 'nonStriker') &&
                   stats?.status &&
                   stats.status !== 'not out' &&
                   stats.status !== 'yet to bat';
                 const isDisabled = isCurrent || isOut || onField;
-                const bowlStats = effectiveMatch?.scorecard?.bowling?.[pid];
+                const bowlStats = currentMatch?.scorecard?.bowling?.[pid];
 
                 return (
                   <TouchableOpacity
@@ -1347,16 +1232,16 @@ function LiveMatchScreen() {
                   onPress={() => handleOutPlayerSelect('striker')}
                 >
                   <Text style={[styles.playerName, { color: colors.textPrimary }]}>
-                    Striker: {effectiveMatch?.current?.strikerName}
+                    Striker: {currentMatch?.current?.strikerName}
                   </Text>
                 </TouchableOpacity>
-                {effectiveMatch?.current?.nonStrikerId ? (
+                {currentMatch?.current?.nonStrikerId ? (
                   <TouchableOpacity
                     style={[styles.outOptionBtn, { backgroundColor: colors.chipBg }]}
                     onPress={() => handleOutPlayerSelect('nonStriker')}
                   >
                     <Text style={[styles.playerName, { color: colors.textPrimary }]}>
-                      Non-Striker: {effectiveMatch?.current?.nonStrikerName}
+                      Non-Striker: {currentMatch?.current?.nonStrikerName}
                     </Text>
                   </TouchableOpacity>
                 ) : null}
@@ -1420,29 +1305,6 @@ function createStyles(colors, insets) {
     modeSwitchText: {
       fontSize: 12.5,
       fontWeight: '600',
-    },
-    previewStrip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      gap: 10,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-    },
-    previewStripText: {
-      flex: 1,
-      fontSize: 12,
-      lineHeight: 16,
-      fontWeight: '500',
-    },
-    exitPreviewBtn: {
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-    },
-    exitPreviewText: {
-      fontSize: 13,
-      fontWeight: '700',
     },
     scroll: {
       flex: 1,

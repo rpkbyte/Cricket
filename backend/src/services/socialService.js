@@ -4,10 +4,13 @@ const MatchLike = require('../models/MatchLike');
 const MatchBookmark = require('../models/MatchBookmark');
 const MatchComment = require('../models/MatchComment');
 const Follow = require('../models/Follow');
+const FollowRequest = require('../models/FollowRequest');
 const User = require('../models/User');
 const PlayerProfile = require('../models/PlayerProfile');
+const Notification = require('../modules/notification/notification.model');
 const AppError = require('../utils/AppError');
 const notificationService = require('../modules/notification/notification.service');
+const { getBlockedUserIds, isBlockedBetween } = require('./moderationService');
 
 /**
  * Find a match by matchId string (e.g. MATCH-1234) or MongoDB _id,
@@ -138,6 +141,10 @@ const getSocialSummaryForMatch = async (matchDocId, userId = null) => {
 
 const toggleLike = async (matchIdOrCode, user, io = null) => {
   const match = await resolveAccessibleMatch(matchIdOrCode, user._id);
+  if (match.createdByUserId && (await isBlockedBetween(user._id, match.createdByUserId))) {
+    throw new AppError('Action not allowed due to a user block', 403);
+  }
+
   const existing = await MatchLike.findOne({ matchId: match._id, userId: user._id });
 
   let liked = false;
@@ -214,14 +221,20 @@ const getComments = async (matchIdOrCode, currentUserId = null, { page = 1, limi
   const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 30));
   const skip = (safePage - 1) * safeLimit;
 
+  const blockedIds = currentUserId ? await getBlockedUserIds(currentUserId) : [];
+  const commentFilter = {
+    matchId: match._id,
+    ...(blockedIds.length > 0 ? { userId: { $nin: blockedIds } } : {}),
+  };
+
   const [comments, total] = await Promise.all([
-    MatchComment.find({ matchId: match._id })
+    MatchComment.find(commentFilter)
       .populate('userId', 'name avatar')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(safeLimit)
       .lean(),
-    MatchComment.countDocuments({ matchId: match._id }),
+    MatchComment.countDocuments(commentFilter),
   ]);
 
   return {
@@ -245,6 +258,10 @@ const addComment = async (matchIdOrCode, user, text, io = null) => {
   }
 
   const match = await resolveAccessibleMatch(matchIdOrCode, user._id);
+  if (match.createdByUserId && (await isBlockedBetween(user._id, match.createdByUserId))) {
+    throw new AppError('You cannot comment on this match due to a user block', 403);
+  }
+
   const comment = await MatchComment.create({
     matchId: match._id,
     userId: user._id,
@@ -321,13 +338,21 @@ const getBookmarkedMatches = async (userId) => {
 
   if (bookmarks.length === 0) return [];
 
+  const blockedIds = await getBlockedUserIds(userId);
+  const blockedSet = new Set(blockedIds);
+
   const orderedIds = bookmarks.map((b) => b.matchId);
-  const matches = await Match.find({ _id: { $in: orderedIds } })
+  const matches = await Match.find({
+    _id: { $in: orderedIds },
+    ...(blockedIds.length > 0 ? { createdByUserId: { $nin: blockedIds } } : {}),
+  })
     .populate('createdByUserId', 'name avatar')
     .lean();
 
   const matchMap = new Map(matches.map((m) => [m._id.toString(), m]));
-  const orderedMatches = orderedIds.map((id) => matchMap.get(id.toString())).filter(Boolean);
+  const orderedMatches = orderedIds
+    .map((id) => matchMap.get(id.toString()))
+    .filter((m) => m && !blockedSet.has((m.createdByUserId?._id || m.createdByUserId)?.toString()));
 
   return enrichMatchesWithSocial(orderedMatches, userId);
 };
@@ -360,9 +385,13 @@ const toggleFollow = async (followerUser, targetUserId) => {
     throw new AppError('You cannot follow yourself', 400);
   }
 
-  const targetUser = await User.findById(targetUserId).select('_id name avatar');
-  if (!targetUser) {
+  const targetUser = await User.findById(targetUserId).select('_id name avatar isPrivate isDeactivated');
+  if (!targetUser || targetUser.isDeactivated) {
     throw new AppError('User not found', 404);
+  }
+
+  if (await isBlockedBetween(followerUser._id, targetUserId)) {
+    throw new AppError('Cannot follow this user due to a user block', 403);
   }
 
   const existing = await Follow.findOne({
@@ -371,9 +400,61 @@ const toggleFollow = async (followerUser, targetUserId) => {
   });
 
   let following = false;
+  let requested = false;
+
   if (existing) {
-    await Follow.deleteOne({ _id: existing._id });
+    await Promise.all([
+      Follow.deleteOne({ _id: existing._id }),
+      FollowRequest.deleteMany({ requesterId: followerUser._id, targetId: targetUserId }),
+    ]);
     following = false;
+    requested = false;
+  } else if (targetUser.isPrivate) {
+    const existingRequest = await FollowRequest.findOne({
+      requesterId: followerUser._id,
+      targetId: targetUserId,
+    });
+
+    if (existingRequest && existingRequest.status === 'pending') {
+      await Promise.all([
+        FollowRequest.deleteOne({ _id: existingRequest._id }),
+        Notification.deleteMany({
+          userId: targetUserId,
+          type: 'follow_request',
+          status: 'pending',
+          'meta.requestId': existingRequest._id,
+        }),
+      ]);
+      requested = false;
+    } else {
+      const followReq = existingRequest
+        ? await FollowRequest.findByIdAndUpdate(
+            existingRequest._id,
+            { status: 'pending' },
+            { new: true }
+          )
+        : await FollowRequest.create({
+            requesterId: followerUser._id,
+            targetId: targetUserId,
+            status: 'pending',
+          });
+
+      requested = true;
+      notificationService
+        .sendNotification({
+          userId: targetUserId,
+          type: 'follow_request',
+          title: 'Follow Request',
+          message: `${followerUser.name} requested to follow you.`,
+          meta: {
+            actorId: followerUser._id,
+            actorName: followerUser.name,
+            actorAvatar: followerUser.avatar,
+            requestId: followReq._id,
+          },
+        })
+        .catch(() => {});
+    }
   } else {
     try {
       await Follow.create({ followerId: followerUser._id, followingId: targetUserId });
@@ -402,7 +483,12 @@ const toggleFollow = async (followerUser, targetUserId) => {
   }
 
   const stats = await getFollowStats(targetUserId, followerUser._id);
-  return { following, ...stats };
+  return {
+    following,
+    requested,
+    hasRequestedFollow: requested,
+    ...stats,
+  };
 };
 
 const getFollowList = async (targetUserId, kind = 'followers', viewerUserId = null) => {
@@ -410,17 +496,47 @@ const getFollowList = async (targetUserId, kind = 'followers', viewerUserId = nu
     throw new AppError('Invalid user ID', 400);
   }
 
+  const targetUser = await User.findById(targetUserId).select('_id isPrivate isDeactivated');
+  if (!targetUser || targetUser.isDeactivated) {
+    throw new AppError('User not found', 404);
+  }
+
+  const isSelf = Boolean(viewerUserId && String(viewerUserId) === String(targetUserId));
+  if (!isSelf) {
+    if (viewerUserId && (await isBlockedBetween(viewerUserId, targetUserId))) {
+      return [];
+    }
+    if (targetUser.isPrivate) {
+      const isFollowingTarget = viewerUserId
+        ? await Follow.exists({ followerId: viewerUserId, followingId: targetUserId })
+        : false;
+      if (!isFollowingTarget) {
+        return [];
+      }
+    }
+  }
+
+  const blockedIds = viewerUserId ? await getBlockedUserIds(viewerUserId) : [];
   const isFollowers = kind === 'followers';
-  const rows = await Follow.find(
-    isFollowers ? { followingId: targetUserId } : { followerId: targetUserId }
-  )
-    .populate(isFollowers ? 'followerId' : 'followingId', 'name avatar email')
+
+  const followQuery = isFollowers
+    ? {
+        followingId: targetUserId,
+        ...(blockedIds.length > 0 ? { followerId: { $nin: blockedIds } } : {}),
+      }
+    : {
+        followerId: targetUserId,
+        ...(blockedIds.length > 0 ? { followingId: { $nin: blockedIds } } : {}),
+      };
+
+  const rows = await Follow.find(followQuery)
+    .populate(isFollowers ? 'followerId' : 'followingId', 'name avatar isDeactivated')
     .sort({ createdAt: -1 })
     .lean();
 
   const users = rows
     .map((r) => (isFollowers ? r.followerId : r.followingId))
-    .filter(Boolean);
+    .filter((u) => u && !u.isDeactivated);
 
   const userIds = users.map((u) => u._id);
   const [profiles, viewerFollows] = await Promise.all([

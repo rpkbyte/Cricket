@@ -4,7 +4,14 @@
  */
 const express = require('express');
 
-const { getMe, updateMe, getDashboard } = require('../controllers/userController');
+const {
+  getMe,
+  updateMe,
+  uploadAvatar,
+  updatePrivacy,
+  deleteMe,
+  getDashboard,
+} = require('../controllers/userController');
 const { getMyMatches } = require('../controllers/matchController');
 const socialController = require('../controllers/socialController');
 const { registerFCMToken } = require('../modules/notification/notification.controller');
@@ -16,6 +23,9 @@ const router = express.Router();
 router.get('/me/dashboard', protect, getDashboard);
 router.get('/me', protect, getMe);
 router.patch('/me', protect, updateMe);
+router.post('/me/avatar', protect, uploadAvatar);
+router.patch('/me/privacy', protect, updatePrivacy);
+router.delete('/me', protect, deleteMe);
 router.get('/me/matches', protect, getMyMatches);
 router.get('/me/bookmarks', protect, socialController.getMyBookmarks);
 router.post('/register-fcm-token', protect, registerFCMToken);

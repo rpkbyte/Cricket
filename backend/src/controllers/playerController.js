@@ -2,6 +2,11 @@ const { sendResponse } = require('../utils/response');
 const catchAsync = require('../utils/catchAsync');
 const playerProfileService = require('../services/playerProfileService');
 const performanceService = require('../services/performanceService');
+const matchService = require('../services/matchService');
+const { getBlockedUserIds } = require('../services/moderationService');
+const PlayerProfile = require('../models/PlayerProfile');
+const User = require('../models/User');
+const Follow = require('../models/Follow');
 
 /**
  * @desc    Get player profile by ID
@@ -25,9 +30,6 @@ const getPlayerPerformances = catchAsync(async (req, res) => {
   res.status(200).json(sendResponse(true, 'Player performances fetched successfully', performances));
 });
 
-const matchService = require('../services/matchService');
-const PlayerProfile = require('../models/PlayerProfile');
-
 /**
  * @desc    Recompute stats for current user
  * @route   POST /api/v1/players/me/recompute-stats
@@ -43,40 +45,50 @@ const recomputeMyStats = catchAsync(async (req, res) => {
   res.status(200).json(sendResponse(true, 'Stats recomputed from performance source of truth', stats));
 });
 
-const User = require('../models/User');
-const Follow = require('../models/Follow');
-
 /**
  * @desc    Explore players (with optional query filter and follow state)
  * @route   GET /api/v1/players/explore?q=
- * @access  Public (optional auth for isFollowing)
+ * @access  Public (optional auth for isFollowing and block filtering)
  */
 const explorePlayers = catchAsync(async (req, res) => {
   const queryStr = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const limit = Math.min(40, Math.max(1, parseInt(req.query.limit, 10) || 24));
 
-  let filter = {};
+  const [blockedIds, deactivatedUsers] = await Promise.all([
+    req.user?._id ? getBlockedUserIds(req.user._id) : Promise.resolve([]),
+    User.find({ isDeactivated: true }).select('_id').lean(),
+  ]);
+
+  const excludedUserIds = [
+    ...blockedIds,
+    ...deactivatedUsers.map((u) => u._id),
+  ];
+
+  const filter = {};
+  if (excludedUserIds.length > 0) {
+    filter.userId = { $nin: excludedUserIds };
+  }
+
   if (queryStr) {
     const escaped = queryStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const matchedUsers = await User.find({
-      $or: [
-        { name: { $regex: escaped, $options: 'i' } },
-      ],
+      name: { $regex: escaped, $options: 'i' },
+      isDeactivated: { $ne: true },
+      ...(excludedUserIds.length > 0 ? { _id: { $nin: excludedUserIds } } : {}),
     })
       .select('_id')
       .limit(limit);
     const userIds = matchedUsers.map((u) => u._id);
-    filter = {
-      $or: [
-        { displayName: { $regex: escaped, $options: 'i' } },
-        { bio: { $regex: escaped, $options: 'i' } },
-        { userId: { $in: userIds } },
-      ],
-    };
+
+    filter.$or = [
+      { displayName: { $regex: escaped, $options: 'i' } },
+      { bio: { $regex: escaped, $options: 'i' } },
+      { userId: { $in: userIds } },
+    ];
   }
 
   const players = await PlayerProfile.find(filter)
-    .populate('userId', 'name avatar')
+    .populate('userId', 'name avatar isPrivate')
     .sort({ 'stats.matchesPlayed': -1, updatedAt: -1 })
     .limit(limit)
     .lean();
@@ -96,21 +108,28 @@ const explorePlayers = catchAsync(async (req, res) => {
 
   const countMap = new Map(followerCounts.map((c) => [c._id.toString(), c.count]));
   const followingSet = new Set(viewerFollows.map((f) => f.followingId.toString()));
+  const viewerIdStr = req.user?._id?.toString();
 
-  const enriched = players.map((p) => {
-    const uid = p.userId?._id?.toString();
-    return {
-      ...p,
-      followersCount: uid ? countMap.get(uid) || 0 : 0,
-      isFollowing: uid ? followingSet.has(uid) : false,
-    };
-  });
+  const enriched = players
+    .filter((p) => p.userId)
+    .map((p) => {
+      const uid = p.userId._id.toString();
+      const isFollowing = followingSet.has(uid);
+      const isSelf = Boolean(viewerIdStr && viewerIdStr === uid);
+      const hideStats = Boolean(p.userId.isPrivate && !isSelf && !isFollowing);
+      return {
+        ...p,
+        stats: hideStats ? null : p.stats,
+        followersCount: countMap.get(uid) || 0,
+        isFollowing,
+      };
+    });
 
   res.status(200).json(sendResponse(true, 'Players fetched successfully', enriched));
 });
 
 /**
- * @desc    Search players by name or displayName
+ * @desc    Search players by name or displayName (excludes email search, blocks, deactivated)
  * @route   GET /api/v1/players/search?q=
  * @access  Private
  */
@@ -122,23 +141,32 @@ const searchPlayers = catchAsync(async (req, res) => {
 
   const escapedQuery = queryStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  // Find users matching name or email
+  const [blockedIds, deactivatedUsers] = await Promise.all([
+    getBlockedUserIds(req.user._id),
+    User.find({ isDeactivated: true }).select('_id').lean(),
+  ]);
+
+  const excludedUserIds = [
+    ...blockedIds,
+    ...deactivatedUsers.map((u) => u._id),
+  ];
+
+  // Search ONLY User.name and PlayerProfile.displayName (never email)
   const users = await User.find({
-    $or: [
-      { name: { $regex: escapedQuery, $options: 'i' } },
-      { email: { $regex: escapedQuery, $options: 'i' } },
-    ],
+    name: { $regex: escapedQuery, $options: 'i' },
+    isDeactivated: { $ne: true },
+    ...(excludedUserIds.length > 0 ? { _id: { $nin: excludedUserIds } } : {}),
   })
     .select('_id')
     .limit(20);
 
   const userIds = users.map((u) => u._id);
 
-  // Find profiles matching displayName or belonging to found users
   const players = await PlayerProfile.find({
+    ...(excludedUserIds.length > 0 ? { userId: { $nin: excludedUserIds } } : {}),
     $or: [{ displayName: { $regex: escapedQuery, $options: 'i' } }, { userId: { $in: userIds } }],
   })
-    .populate('userId', 'name avatar')
+    .populate('userId', 'name avatar isPrivate')
     .limit(20);
 
   res.status(200).json(sendResponse(true, 'Players found', players));

@@ -45,6 +45,23 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    isPrivate: {
+      type: Boolean,
+      default: false,
+    },
+    role: {
+      type: String,
+      enum: ['user', 'moderator', 'admin'],
+      default: 'user',
+    },
+    isDeactivated: {
+      type: Boolean,
+      default: false,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
     fcmTokens: {
       type: [String],
       default: [],

@@ -40,9 +40,9 @@ const protect = catchAsync(async (req, res, next) => {
     throw new AppError('Invalid or expired token', 401);
   }
 
-  // 3) Check if user still exists
+  // 3) Check if user still exists and is active
   const user = decoded?.id ? await User.findById(decoded.id) : null;
-  if (!user) {
+  if (!user || user.isDeactivated) {
     throw new AppError('The user belonging to this token no longer exists.', 401);
   }
 
@@ -66,7 +66,7 @@ const optionalProtect = catchAsync(async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, config.jwt.secret);
     const user = decoded?.id ? await User.findById(decoded.id) : null;
-    req.user = user || null;
+    req.user = user && !user.isDeactivated ? user : null;
   } catch (err) {
     req.user = null;
   }

@@ -31,18 +31,63 @@ app.use(
 );
 
 // Rate limiting
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+
 const limiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.max,
+  standardHeaders: true,
+  legacyHeaders: false,
   handler: (req, res) => {
     res.status(429).json(sendResponse(false, 'Too many requests from this IP, please try again later.'));
   },
 });
+
+const authLimiter = rateLimit({
+  windowMs: FIFTEEN_MINUTES_MS,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    res.status(429).json(sendResponse(false, 'Too many authentication attempts, please try again later.'));
+  },
+});
+
+const writeLimiter = rateLimit({
+  windowMs: FIFTEEN_MINUTES_MS,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    res.status(429).json(sendResponse(false, 'Too many write requests from this IP, please try again later.'));
+  },
+});
+
 app.use('/api', limiter);
+app.use('/api/v1/auth', authLimiter);
+app.use('/api/v1/moderation', writeLimiter);
+app.use('/api/v1', (req, res, next) => {
+  if (
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+    !req.path.startsWith('/moderation') &&
+    !req.path.startsWith('/auth')
+  ) {
+    return writeLimiter(req, res, next);
+  }
+  return next();
+});
 
 // --- Body Parsers & Sanitization ---
-// Body parser, reading data from body into req.body
-app.use(express.json({ limit: '100kb' }));
+// Allow 512kb JSON body ONLY on avatar upload endpoint; keep 100kb default everywhere else
+const avatarJsonParser = express.json({ limit: '512kb' });
+const defaultJsonParser = express.json({ limit: '100kb' });
+
+app.use((req, res, next) => {
+  if (req.path === '/api/v1/users/me/avatar' || req.path === '/api/v1/users/me/avatar/') {
+    return avatarJsonParser(req, res, next);
+  }
+  return defaultJsonParser(req, res, next);
+});
 app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
 // Data sanitization against NoSQL query injection (Express 5 compatibility fix)

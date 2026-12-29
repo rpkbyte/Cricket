@@ -7,13 +7,16 @@ import {
   StatusBar,
   Animated,
   TouchableOpacity,
-  Alert,
   ActivityIndicator,
   FlatList,
   Modal,
   RefreshControl,
   Share,
+  Platform,
+  TextInput,
+  KeyboardAvoidingView,
 } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, useFocusEffect, useIsFocused } from '@react-navigation/native';
@@ -26,18 +29,22 @@ import {
   selectTarget,
   fetchMatchThunk,
   addBallThunk,
+  undoBallThunk,
+  replacePlayerThunk,
   startMatchThunk,
   requestScorerThunk,
   scorerResponseThunk,
   resetMatch,
   selectCurrentMatch,
   selectIsLoading,
+  selectMatchError,
+  selectMatchFetchStatus,
   setCurrentPlayersThunk,
   takeBreakThunk,
   startSecondInningsThunk,
 } from '~/store/matchSlice';
 import { selectIsLoggedIn } from '~/store/authSlice';
-import { matchApi } from '~/services/api';
+import { matchApi, playerApi } from '~/services/api';
 import { SCREENS } from '~/constants';
 import Header from '~/components/Header';
 import Avatar from '~/components/Avatar';
@@ -45,6 +52,11 @@ import NotificationIcon from '~/components/NotificationIcon';
 import CommentsSheetModal from '~/components/CommentsSheetModal';
 import MatchOptionsSheetModal from '~/components/MatchOptionsSheetModal';
 import ScorersSheetModal from '~/components/ScorersSheetModal';
+import ReportModal from '~/components/ReportModal';
+import ResponsiveShell from '~/components/ResponsiveShell';
+import { ErrorState, EmptyState, RestrictedState } from '~/components/StateViews';
+import { showToast } from '~/components/Toast';
+import { showAlert, showConfirm } from '~/utils/dialog';
 import { formatOvers, formatCompactCount, toHandle } from '~/utils/helpers';
 import { triggerLightHaptic } from '~/utils/haptics';
 
@@ -63,6 +75,15 @@ const INITIAL_WICKET_MODAL = {
 
 const getActionErrorMessage = (err, fallback = 'Action failed') =>
   typeof err === 'string' ? err : err?.message || fallback;
+
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
+
+const getPlayerObjectId = (player) => {
+  const raw = player?.playerId?._id || player?.playerId || null;
+  if (!raw) return null;
+  const str = raw.toString();
+  return OBJECT_ID_REGEX.test(str) ? str : null;
+};
 
 /**
  * LiveMatchScreen
@@ -85,6 +106,8 @@ function LiveMatchScreen() {
   const currentOver = useSelector(selectCurrentOver);
   const target = useSelector(selectTarget);
   const isLoading = useSelector(selectIsLoading);
+  const matchError = useSelector(selectMatchError);
+  const matchFetchStatus = useSelector(selectMatchFetchStatus);
   const currentUser = useSelector((state) => state.auth.user);
   const isLoggedIn = useSelector(selectIsLoggedIn);
 
@@ -92,13 +115,27 @@ function LiveMatchScreen() {
     route.params?.matchId ||
     (isFocused && route.name === SCREENS.LIVE_MATCH ? currentMatch?.matchId : null);
 
+  // Offline detection for ScoringView undo/sync controls
+  const [isOffline, setIsOffline] = useState(() => {
+    if (
+      Platform.OS === 'web' &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.onLine === 'boolean'
+    ) {
+      return !navigator.onLine;
+    }
+    return false;
+  });
+
   // Tab 4 Reels stream state
   const [reelsMatches, setReelsMatches] = useState([]);
   const [reelsLoading, setReelsLoading] = useState(false);
   const [reelsRefreshing, setReelsRefreshing] = useState(false);
+  const [reelsError, setReelsError] = useState(null);
   const [viewportHeight, setViewportHeight] = useState(640);
   const [commentMatch, setCommentMatch] = useState(null);
   const [optionsMatch, setOptionsMatch] = useState(null);
+  const [reportModalVisible, setReportModalVisible] = useState(false);
 
   // Scorers management & request states
   const [scorersSheetVisible, setScorersSheetVisible] = useState(false);
@@ -108,6 +145,16 @@ function LiveMatchScreen() {
   const [viewMode, setViewMode] = useState('spectator');
   const [lastPressed, setLastPressed] = useState(null);
   const [replacingPlayer, setReplacingPlayer] = useState(null);
+  const [showSquadReplace, setShowSquadReplace] = useState(false);
+  const [replaceTarget, setReplaceTarget] = useState(null);
+  const [replaceSearchQuery, setReplaceSearchQuery] = useState('');
+  const [replaceSearchResults, setReplaceSearchResults] = useState([]);
+  const [searchingPlayers, setSearchingPlayers] = useState(false);
+  const [replaceSearchError, setReplaceSearchError] = useState(null);
+  const [replaceGuestName, setReplaceGuestName] = useState('');
+  const [replacingSquad, setReplacingSquad] = useState(false);
+  const [invitingUserId, setInvitingUserId] = useState(null);
+  const replaceSearchTimerRef = useRef(null);
   const [actionModal, setActionModal] = useState({
     visible: false,
     type: null,
@@ -121,6 +168,64 @@ function LiveMatchScreen() {
   const [wicketModal, setWicketModal] = useState(INITIAL_WICKET_MODAL);
 
   const styles = useMemo(() => createStyles(colors, insets), [colors, insets]);
+  const linkColor = colors.textLink || colors.primary;
+  const dangerTextColor = colors.dangerText || colors.danger;
+  const badgeDangerBg = colors.badgeDangerBg || colors.danger;
+
+  useEffect(() => {
+    let mounted = true;
+    let unsubscribeNetInfo = null;
+
+    try {
+      if (NetInfo && typeof NetInfo.addEventListener === 'function') {
+        unsubscribeNetInfo = NetInfo.addEventListener((state) => {
+          if (!mounted || !state) return;
+          if (state.isConnected === false) {
+            setIsOffline(true);
+          } else if (state.isConnected === true) {
+            setIsOffline(false);
+          }
+        });
+      }
+    } catch (err) {
+      console.warn('[LiveMatchScreen] NetInfo listener unavailable:', err?.message);
+    }
+
+    const handleOnline = () => {
+      if (mounted) setIsOffline(false);
+    };
+    const handleOffline = () => {
+      if (mounted) setIsOffline(true);
+    };
+
+    if (
+      Platform.OS === 'web' &&
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('offline', handleOffline);
+    }
+
+    return () => {
+      mounted = false;
+      if (typeof unsubscribeNetInfo === 'function') {
+        unsubscribeNetInfo();
+      }
+      if (
+        Platform.OS === 'web' &&
+        typeof window !== 'undefined' &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+      }
+      if (replaceSearchTimerRef.current) {
+        clearTimeout(replaceSearchTimerRef.current);
+        replaceSearchTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleGoBack = useCallback(() => {
     if (navigation.canGoBack()) {
@@ -131,28 +236,29 @@ function LiveMatchScreen() {
   }, [navigation]);
 
   const handleMatchDeleted = useCallback(() => {
-    Alert.alert('Match Deleted', 'This match has been deleted.', [
-      {
-        text: 'OK',
-        onPress: () => {
-          dispatch(resetMatch());
-          if (navigation.canGoBack()) {
-            navigation.goBack();
-          } else {
-            navigation.navigate(SCREENS.HOME);
-          }
-        },
+    showAlert({
+      title: 'Match Deleted',
+      message: 'This match has been deleted.',
+      okText: 'OK',
+      onOk: () => {
+        dispatch(resetMatch());
+        if (navigation.canGoBack()) {
+          navigation.goBack();
+        } else {
+          navigation.navigate(SCREENS.HOME);
+        }
       },
-    ]);
+    });
   }, [dispatch, navigation]);
 
   useSocket(matchId, { onMatchDeleted: handleMatchDeleted });
 
   useEffect(() => {
+    const useNative = Platform.OS !== 'web';
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(blinkAnim, { toValue: 0.25, duration: 650, useNativeDriver: true }),
-        Animated.timing(blinkAnim, { toValue: 1, duration: 650, useNativeDriver: true }),
+        Animated.timing(blinkAnim, { toValue: 0.25, duration: 650, useNativeDriver: useNative }),
+        Animated.timing(blinkAnim, { toValue: 1, duration: 650, useNativeDriver: useNative }),
       ])
     );
     loop.start();
@@ -179,6 +285,7 @@ function LiveMatchScreen() {
     } else {
       setReelsLoading(true);
     }
+    setReelsError(null);
     try {
       const res = await matchApi.getMatches({ limit: 25 });
       const data = res?.data || res;
@@ -188,7 +295,14 @@ function LiveMatchScreen() {
       setReelsMatches(sorted);
     } catch (err) {
       console.warn('[LiveReels] Failed to fetch matches:', err?.message);
-      setReelsMatches([]);
+      const message = err?.message || 'Unable to load live matches right now.';
+      if (isRefresh) {
+        setReelsError(message);
+        showToast(message, 'error');
+      } else {
+        setReelsMatches([]);
+        setReelsError(message);
+      }
     } finally {
       setReelsLoading(false);
       setReelsRefreshing(false);
@@ -288,7 +402,7 @@ function LiveMatchScreen() {
           title: 'Wicket Fallen',
           message: 'Select the next batter to continue the innings.',
           icon: 'account-alert',
-          color: colors.danger,
+          color: badgeDangerBg,
         });
       } else if (needsNonStriker && !actionModal.visible && replacingPlayer?.role !== 'nonStriker') {
         setActionModal({
@@ -297,7 +411,7 @@ function LiveMatchScreen() {
           title: 'Batter Needed',
           message: 'Select the replacement non-striker to continue.',
           icon: 'account-alert',
-          color: colors.danger,
+          color: badgeDangerBg,
         });
       } else if (legalBalls > 0 && legalBalls % 6 === 0 && legalBalls < totalOvers * 6) {
         const currentCompletedOvers = legalBalls / 6;
@@ -309,7 +423,7 @@ function LiveMatchScreen() {
             title: 'Over Completed',
             message: 'Choose the bowler for the next over.',
             icon: 'tennis-ball',
-            color: colors.primary,
+            color: linkColor,
           });
         }
       }
@@ -383,10 +497,33 @@ function LiveMatchScreen() {
       await dispatch(addBallThunk({ matchId, payload: ballData })).unwrap();
       return true;
     } catch (err) {
-      Alert.alert('Error', getActionErrorMessage(err, 'Failed to record ball'));
+      showAlert('Error', getActionErrorMessage(err, 'Failed to record ball'));
       return false;
     }
   };
+
+  const canUndo =
+    Boolean(
+      currentMatch?.balls?.some((b) => (b.innings || 1) === (currentMatch?.innings || 1))
+    ) && !currentMatch?.finalizedAt;
+
+  const handleUndoBall = useCallback(() => {
+    if (!matchId || !canUndo || isOffline) return;
+    showConfirm({
+      title: 'Undo Last Ball',
+      message: 'Revert the last recorded delivery in this innings?',
+      destructive: true,
+      confirmText: 'Undo Ball',
+      onConfirm: async () => {
+        try {
+          await dispatch(undoBallThunk(matchId)).unwrap();
+          showToast('Last ball undone', 'info');
+        } catch (err) {
+          showToast(getActionErrorMessage(err, 'Failed to undo ball'), 'error');
+        }
+      },
+    });
+  }, [matchId, canUndo, isOffline, dispatch]);
 
   const handleExtraBallSelect = async (runs, isWicket = false, extraRuns = 0) => {
     const ok = await handleAddBall({ runs, extra: extraBallModal.type, extraRuns, wicket: isWicket });
@@ -442,7 +579,135 @@ function LiveMatchScreen() {
     try {
       await dispatch(startMatchThunk(matchId)).unwrap();
     } catch (err) {
-      Alert.alert('Error', getActionErrorMessage(err, 'Failed to start match'));
+      showAlert('Error', getActionErrorMessage(err, 'Failed to start match'));
+    }
+  };
+
+  const closePlayerPicker = useCallback(() => {
+    setReplacingPlayer(null);
+    setShowSquadReplace(false);
+    setReplaceTarget(null);
+    setReplaceSearchQuery('');
+    setReplaceSearchResults([]);
+    setReplaceSearchError(null);
+    setReplaceGuestName('');
+    setInvitingUserId(null);
+    setReplacingSquad(false);
+    if (replaceSearchTimerRef.current) {
+      clearTimeout(replaceSearchTimerRef.current);
+      replaceSearchTimerRef.current = null;
+    }
+  }, []);
+
+  const handleOpenSquadReplace = () => {
+    const teamPlayers = getPlayersForRole(replacingPlayer?.role);
+    const activePlayer =
+      teamPlayers.find((p) => getPlayerId(p) === replacingPlayer?.id) ||
+      teamPlayers.find((p) => isCurrentPlayer(p, replacingPlayer?.role)) ||
+      teamPlayers[0] ||
+      null;
+    setReplaceTarget(activePlayer);
+    setReplaceSearchQuery('');
+    setReplaceSearchResults([]);
+    setReplaceSearchError(null);
+    setReplaceGuestName('');
+    setShowSquadReplace(true);
+  };
+
+  const handleReplaceSearchChange = (query) => {
+    setReplaceSearchQuery(query);
+    setReplaceSearchError(null);
+    if (replaceSearchTimerRef.current) {
+      clearTimeout(replaceSearchTimerRef.current);
+      replaceSearchTimerRef.current = null;
+    }
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setReplaceSearchResults([]);
+      setSearchingPlayers(false);
+      return;
+    }
+    setSearchingPlayers(true);
+    replaceSearchTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await playerApi.searchPlayers(trimmed);
+        const list = res?.data || (Array.isArray(res) ? res : []);
+        setReplaceSearchResults(Array.isArray(list) ? list : []);
+      } catch (err) {
+        setReplaceSearchResults([]);
+        setReplaceSearchError(err?.message || 'Could not search players');
+      } finally {
+        setSearchingPlayers(false);
+      }
+    }, 280);
+  };
+
+  const handleConfirmSquadReplace = async ({ newPlayerId = null, newName = '' }) => {
+    const trimmedName = (newName || '').trim();
+    if (!matchId || !replaceTarget) {
+      showAlert('Select player', 'Choose which squad player you want to replace.');
+      return;
+    }
+    if (!trimmedName) {
+      showAlert('Name required', 'Enter a replacement player name or select one from search.');
+      return;
+    }
+
+    const oldPlayerId = getPlayerObjectId(replaceTarget);
+    const oldPlayerName = replaceTarget?.nameSnapshot || '';
+    const validNewPlayerId =
+      newPlayerId && OBJECT_ID_REGEX.test(String(newPlayerId)) ? String(newPlayerId) : null;
+
+    setReplacingSquad(true);
+    try {
+      await dispatch(
+        replacePlayerThunk({
+          matchId,
+          payload: {
+            oldPlayerId,
+            oldPlayerName,
+            newPlayerId: validNewPlayerId,
+            newName: trimmedName,
+          },
+        })
+      ).unwrap();
+      showToast(`${oldPlayerName || 'Player'} replaced with ${trimmedName}`, 'success');
+      setShowSquadReplace(false);
+      setReplaceTarget(null);
+      setReplaceSearchQuery('');
+      setReplaceSearchResults([]);
+      setReplaceSearchError(null);
+      setReplaceGuestName('');
+    } catch (err) {
+      showAlert('Error', getActionErrorMessage(err, 'Failed to replace squad player'));
+    } finally {
+      setReplacingSquad(false);
+    }
+  };
+
+  const handleInvitePlayerFromPicker = async (player) => {
+    if (!matchId || !player) return;
+    if (!isLoggedIn) {
+      showAlert('Sign in required', 'Sign in on the Profile tab to invite players.');
+      return;
+    }
+    const targetUserId = player.userId?._id || player.userId || player._id;
+    const displayName = (player.displayName || player.userId?.name || player.name || '').trim();
+    if (!targetUserId || !OBJECT_ID_REGEX.test(String(targetUserId))) {
+      showToast('Invalid player account', 'error');
+      return;
+    }
+    setInvitingUserId(String(targetUserId));
+    try {
+      await matchApi.invitePlayer(matchId, {
+        userId: String(targetUserId),
+        name: displayName || 'Player',
+      });
+      showToast(`Invitation sent to ${displayName || 'player'}`, 'success');
+    } catch (err) {
+      showToast(err?.message || 'Could not invite player', 'error');
+    } finally {
+      setInvitingUserId(null);
     }
   };
 
@@ -456,9 +721,9 @@ function LiveMatchScreen() {
           payload: { role: replacingPlayer.role, playerId },
         })
       ).unwrap();
-      setReplacingPlayer(null);
+      closePlayerPicker();
     } catch (err) {
-      Alert.alert('Error', getActionErrorMessage(err, 'Failed to set player'));
+      showAlert('Error', getActionErrorMessage(err, 'Failed to set player'));
     }
   };
 
@@ -467,7 +732,7 @@ function LiveMatchScreen() {
     try {
       await dispatch(takeBreakThunk(matchId)).unwrap();
     } catch (err) {
-      Alert.alert('Error', getActionErrorMessage(err, 'Failed to update break'));
+      showAlert('Error', getActionErrorMessage(err, 'Failed to update break'));
     }
   };
 
@@ -476,7 +741,7 @@ function LiveMatchScreen() {
     try {
       await dispatch(startSecondInningsThunk(matchId)).unwrap();
     } catch (err) {
-      Alert.alert('Error', getActionErrorMessage(err, 'Failed to start second innings'));
+      showAlert('Error', getActionErrorMessage(err, 'Failed to start second innings'));
     }
   };
 
@@ -484,18 +749,18 @@ function LiveMatchScreen() {
     const targetId = targetMatch?.matchId || matchId;
     if (!targetId) return;
     if (!isLoggedIn) {
-      Alert.alert('Sign in required', 'Sign in on the Profile tab to request scorer access.');
+      showAlert('Sign in required', 'Sign in on the Profile tab to request scorer access.');
       return;
     }
     setRequestingScorer(true);
     try {
       await dispatch(requestScorerThunk(targetId)).unwrap();
-      Alert.alert('Request Sent', 'Your scorer request was sent to the match creator.');
+      showToast('Scorer request sent to the match host', 'success');
       if (targetId === matchId) {
         dispatch(fetchMatchThunk(targetId));
       }
     } catch (err) {
-      Alert.alert('Error', getActionErrorMessage(err, 'Could not request scorer access'));
+      showAlert('Error', getActionErrorMessage(err, 'Could not request scorer access'));
     } finally {
       setRequestingScorer(false);
     }
@@ -509,7 +774,7 @@ function LiveMatchScreen() {
         scorerResponseThunk({ matchId, payload: { userId, status } })
       ).unwrap();
     } catch (err) {
-      Alert.alert('Error', getActionErrorMessage(err, 'Could not update scorer request'));
+      showAlert('Error', getActionErrorMessage(err, 'Could not update scorer request'));
     } finally {
       setRespondingUserId(null);
     }
@@ -526,9 +791,59 @@ function LiveMatchScreen() {
     );
   }, []);
 
+  const handleReelsBlocked = useCallback((blockedUserId) => {
+    if (!blockedUserId) return;
+    const blockedStr = blockedUserId.toString();
+    setReelsMatches((prev) =>
+      prev.filter((m) => (m.createdByUserId?._id || m.createdByUserId)?.toString() !== blockedStr)
+    );
+    setOptionsMatch(null);
+  }, []);
+
+  const handleReelsShare = useCallback(async (item) => {
+    const teamA = item.teams?.[0]?.name || 'Team A';
+    const teamB = item.teams?.[1]?.name || 'Team B';
+    const runs = item.score?.runs ?? 0;
+    const wickets = item.score?.wickets ?? 0;
+    const oversStr = `${item.score?.overs ?? 0}.${item.score?.balls ?? 0}`;
+    const shareMessage = `${teamA} vs ${teamB} (${runs}/${wickets} in ${oversStr} Ov) — ${item.matchId}`;
+
+    if (Platform.OS === 'web') {
+      const origin =
+        typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+      const matchUrl = origin ? `${origin}/match/${item.matchId}` : shareMessage;
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          await navigator.share({
+            title: `${teamA} vs ${teamB}`,
+            text: shareMessage,
+            url: matchUrl,
+          });
+          return;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(matchUrl);
+          showToast('Match link copied', 'success');
+          return;
+        }
+      } catch (err) {
+        // Fallback below
+      }
+      showToast('Copy link unavailable in this browser', 'info');
+      return;
+    }
+
+    Share.share({ message: shareMessage }).catch(() => {});
+  }, []);
+
   const handleReelsLike = async (match) => {
     if (!isLoggedIn) {
-      Alert.alert('Sign in required', 'Sign in on the Profile tab to like matches.');
+      showAlert('Sign in required', 'Sign in on the Profile tab to like matches.');
       return;
     }
     triggerLightHaptic();
@@ -553,7 +868,7 @@ function LiveMatchScreen() {
 
   const handleReelsBookmark = async (match) => {
     if (!isLoggedIn) {
-      Alert.alert('Sign in required', 'Sign in on the Profile tab to save matches.');
+      showAlert('Sign in required', 'Sign in on the Profile tab to save matches.');
       return;
     }
     triggerLightHaptic();
@@ -583,20 +898,40 @@ function LiveMatchScreen() {
       >
         <StatusBar barStyle="light-content" backgroundColor="#000000" />
 
-        <View style={[styles.reelsTopBar, { top: insets.top + 8 }]}>
-          <Text style={styles.reelsTopTitle}>Live</Text>
-          <TouchableOpacity
-            style={styles.reelsTopRefresh}
-            onPress={() => fetchLiveMatches(true)}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <Ionicons name="refresh" size={20} color="#FFFFFF" />
-          </TouchableOpacity>
+        <View style={[styles.reelsTopBarWrap, { top: insets.top + 8 }]} pointerEvents="box-none">
+          <View style={styles.reelsTopBar}>
+            <Text style={styles.reelsTopTitle}>Live</Text>
+            <TouchableOpacity
+              style={styles.reelsTopRefresh}
+              onPress={() => fetchLiveMatches(true)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Refresh live matches"
+            >
+              <Ionicons name="refresh" size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
         </View>
 
         {reelsLoading && reelsMatches.length === 0 ? (
           <View style={styles.reelsCenter}>
             <ActivityIndicator size="small" color="#FFFFFF" />
+          </View>
+        ) : reelsError && reelsMatches.length === 0 ? (
+          <View style={styles.reelsCenterPadded}>
+            <View
+              style={[
+                styles.reelsErrorCard,
+                { backgroundColor: colors.background, borderColor: colors.hairline },
+              ]}
+            >
+              <ErrorState
+                title="Couldn't load live matches"
+                message={reelsError}
+                retryLabel="Retry"
+                onRetry={() => fetchLiveMatches(false)}
+              />
+            </View>
           </View>
         ) : (
           <FlatList
@@ -675,7 +1010,7 @@ function LiveMatchScreen() {
                             key={`${b}-${idx}`}
                             style={[
                               styles.reelBallChip,
-                              String(b).toUpperCase() === 'W' && { backgroundColor: '#ED4956' },
+                              String(b).toUpperCase() === 'W' && { backgroundColor: badgeDangerBg },
                             ]}
                           >
                             <Text style={styles.reelBallText}>{String(b)}</Text>
@@ -686,7 +1021,13 @@ function LiveMatchScreen() {
                   </View>
 
                   <View style={styles.reelActionRail}>
-                    <TouchableOpacity style={styles.railBtn} onPress={() => handleReelsLike(item)}>
+                    <TouchableOpacity
+                      style={styles.railBtn}
+                      onPress={() => handleReelsLike(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={social.isLiked ? 'Unlike match' : 'Like match'}
+                      accessibilityState={{ selected: Boolean(social.isLiked) }}
+                    >
                       <Ionicons
                         name={social.isLiked ? 'heart' : 'heart-outline'}
                         size={28}
@@ -697,14 +1038,25 @@ function LiveMatchScreen() {
                       </Text>
                     </TouchableOpacity>
 
-                    <TouchableOpacity style={styles.railBtn} onPress={() => setCommentMatch(item)}>
+                    <TouchableOpacity
+                      style={styles.railBtn}
+                      onPress={() => setCommentMatch(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Open comments"
+                    >
                       <Ionicons name="chatbubble-outline" size={26} color="#FFFFFF" />
                       <Text style={styles.railCount}>
                         {formatCompactCount(social.commentsCount ?? 0)}
                       </Text>
                     </TouchableOpacity>
 
-                    <TouchableOpacity style={styles.railBtn} onPress={() => handleReelsBookmark(item)}>
+                    <TouchableOpacity
+                      style={styles.railBtn}
+                      onPress={() => handleReelsBookmark(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel={social.isBookmarked ? 'Remove saved match' : 'Save match'}
+                      accessibilityState={{ selected: Boolean(social.isBookmarked) }}
+                    >
                       <Ionicons
                         name={social.isBookmarked ? 'bookmark' : 'bookmark-outline'}
                         size={26}
@@ -714,16 +1066,19 @@ function LiveMatchScreen() {
 
                     <TouchableOpacity
                       style={styles.railBtn}
-                      onPress={() => {
-                        Share.share({
-                          message: `${teamA} vs ${teamB} (${runs}/${wickets} in ${oversStr} Ov) — ${item.matchId}`,
-                        }).catch(() => {});
-                      }}
+                      onPress={() => handleReelsShare(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Share match"
                     >
                       <Ionicons name="paper-plane-outline" size={25} color="#FFFFFF" />
                     </TouchableOpacity>
 
-                    <TouchableOpacity style={styles.railBtn} onPress={() => setOptionsMatch(item)}>
+                    <TouchableOpacity
+                      style={styles.railBtn}
+                      onPress={() => setOptionsMatch(item)}
+                      accessibilityRole="button"
+                      accessibilityLabel="More match options"
+                    >
                       <Ionicons name="ellipsis-horizontal" size={22} color="#FFFFFF" />
                     </TouchableOpacity>
 
@@ -731,6 +1086,10 @@ function LiveMatchScreen() {
                       style={styles.railScoreTrigger}
                       onPress={() =>
                         navigation.navigate(SCREENS.LIVE_MATCH, { matchId: item.matchId })
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isItemOwner || isItemScorer ? 'Open scoring controls' : 'Open full scoreboard'
                       }
                     >
                       <MaterialCommunityIcons
@@ -753,6 +1112,8 @@ function LiveMatchScreen() {
                           });
                         }
                       }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`View host profile ${hostName}`}
                     >
                       <Avatar uri={hostAvatar} name={hostName} size={32} />
                       <Text style={styles.reelHostHandle}>{toHandle(hostName)}</Text>
@@ -772,6 +1133,10 @@ function LiveMatchScreen() {
                       onPress={() =>
                         navigation.navigate(SCREENS.LIVE_MATCH, { matchId: item.matchId })
                       }
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isItemOwner || isItemScorer ? 'Open scoring controls' : 'Open full scoreboard'
+                      }
                     >
                       <Text style={styles.reelOpenCtaText}>
                         {isItemOwner || isItemScorer ? 'Open Scoring Controls' : 'Open Full Scoreboard'}
@@ -783,7 +1148,7 @@ function LiveMatchScreen() {
               );
             }}
             ListEmptyComponent={
-              <View style={[styles.reelsCenter, { height: viewportHeight, paddingHorizontal: 32 }]}>
+              <View style={[styles.reelsEmptyWrap, { height: viewportHeight }]}>
                 <MaterialCommunityIcons name="cricket" size={52} color="rgba(255,255,255,0.45)" />
                 <Text style={styles.reelEmptyTitle}>No active matches right now</Text>
                 <Text style={styles.reelEmptySub}>
@@ -811,30 +1176,109 @@ function LiveMatchScreen() {
           onOpenMatch={(m) => navigation.navigate(SCREENS.LIVE_MATCH, { matchId: m.matchId })}
           onToggleBookmark={handleReelsBookmark}
           onRequestScorer={handleRequestScorer}
+          onBlocked={handleReelsBlocked}
         />
       </View>
     );
   }
 
   // ─── MATCH DETAIL VIEW (Scoring Center / Live Scoreboard) ──────────────────
-  if (isLoading && !currentMatch) {
+  const isInitialMatchLoading =
+    (isLoading || matchFetchStatus === 'loading' || (matchFetchStatus === 'idle' && !matchError)) &&
+    !currentMatch;
+
+  if (isInitialMatchLoading) {
     return (
-      <View style={[styles.safeArea, styles.centered, { backgroundColor: colors.background }]}>
-        <ActivityIndicator size="small" color={colors.textSecondary} />
+      <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
+        <Header title="Loading Match" showBack onBack={handleGoBack} />
+        <ResponsiveShell maxWidth={680}>
+          <View style={styles.centered}>
+            <ActivityIndicator size="small" color={colors.textSecondary} />
+          </View>
+        </ResponsiveShell>
       </View>
     );
   }
 
-  if (!currentMatch && !isLoading) {
+  if (!currentMatch) {
+    const errStatus =
+      matchError && typeof matchError === 'object' ? matchError.status : null;
+    const errMessage =
+      typeof matchError === 'string' ? matchError : matchError?.message || null;
+
+    if (errStatus === 401) {
+      return (
+        <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
+          <Header title="Sign In Required" showBack onBack={handleGoBack} />
+          <ResponsiveShell maxWidth={680}>
+            <View style={styles.centered}>
+              <RestrictedState
+                icon="lock-closed-outline"
+                title="Sign in required"
+                message="This is a private match. Sign in to verify access."
+                actionLabel="Go to Profile"
+                onAction={() => navigation.navigate(SCREENS.PROFILE)}
+              />
+            </View>
+          </ResponsiveShell>
+        </View>
+      );
+    }
+
+    if (errStatus === 403) {
+      return (
+        <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
+          <Header title="Private Match" showBack onBack={handleGoBack} />
+          <ResponsiveShell maxWidth={680}>
+            <View style={styles.centered}>
+              <RestrictedState
+                icon="shield-outline"
+                title="Private match"
+                message="Only invited players, approved scorers, and the host can view this match."
+                actionLabel="Go Back"
+                onAction={handleGoBack}
+              />
+            </View>
+          </ResponsiveShell>
+        </View>
+      );
+    }
+
+    if (matchError && errStatus !== 404) {
+      return (
+        <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
+          <Header title="Unable to Load Match" showBack onBack={handleGoBack} />
+          <ResponsiveShell maxWidth={680}>
+            <View style={styles.centered}>
+              <ErrorState
+                title="Couldn't load match"
+                message={
+                  errMessage ||
+                  'Something went wrong while loading this match. Please try again.'
+                }
+                retryLabel="Retry"
+                onRetry={() => dispatch(fetchMatchThunk(matchId))}
+              />
+            </View>
+          </ResponsiveShell>
+        </View>
+      );
+    }
+
     return (
       <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
         <Header title="Match Not Found" showBack onBack={handleGoBack} />
-        <View style={[styles.centered, { backgroundColor: colors.background }]}>
-          <Ionicons name="alert-circle-outline" size={52} color={colors.textTertiary} />
-          <Text style={{ color: colors.textSecondary, marginTop: 12 }}>
-            This match may have been deleted.
-          </Text>
-        </View>
+        <ResponsiveShell maxWidth={680}>
+          <View style={styles.centered}>
+            <EmptyState
+              icon="alert-circle-outline"
+              title="Match not found"
+              message="This match may have been deleted."
+              actionLabel="Go Back"
+              onAction={handleGoBack}
+            />
+          </View>
+        </ResponsiveShell>
       </View>
     );
   }
@@ -864,11 +1308,12 @@ function LiveMatchScreen() {
                 <TouchableOpacity
                   onPress={() => setScorersSheetVisible(true)}
                   style={styles.scorersHeaderBtn}
+                  accessibilityRole="button"
                   accessibilityLabel="Scorers and requests"
                 >
                   <Ionicons name="people-outline" size={20} color={colors.textPrimary} />
                   {pendingRequestsCount > 0 && (
-                    <View style={[styles.pendingDot, { backgroundColor: colors.danger }]}>
+                    <View style={[styles.pendingDot, { backgroundColor: badgeDangerBg }]}>
                       <Text style={styles.pendingDotText}>{pendingRequestsCount}</Text>
                     </View>
                   )}
@@ -876,6 +1321,10 @@ function LiveMatchScreen() {
                 <TouchableOpacity
                   onPress={() => setViewMode((v) => (v === 'scoring' ? 'spectator' : 'scoring'))}
                   style={styles.modeSwitchPill}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    viewMode === 'scoring' ? 'Switch to spectator view' : 'Switch to scoring view'
+                  }
                 >
                   <MaterialCommunityIcons
                     name={viewMode === 'scoring' ? 'eye-outline' : 'pencil-outline'}
@@ -888,56 +1337,77 @@ function LiveMatchScreen() {
                 </TouchableOpacity>
               </>
             )}
+            {!isCreator && (
+              <TouchableOpacity
+                onPress={() => {
+                  if (!isLoggedIn) {
+                    showAlert('Sign in required', 'Sign in on the Profile tab to report this match.');
+                    return;
+                  }
+                  setReportModalVisible(true);
+                }}
+                style={styles.scorersHeaderBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Report match"
+              >
+                <Ionicons name="flag-outline" size={19} color={colors.textPrimary} />
+              </TouchableOpacity>
+            )}
             <NotificationIcon />
           </View>
         }
       />
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 24) }}
-        showsVerticalScrollIndicator={false}
-      >
-        {viewMode === 'scoring' ? (
-          <ScoringView
-            currentMatch={currentMatch}
-            score={score}
-            currentOver={currentOver}
-            lastPressed={lastPressed}
-            isLoading={isLoading}
-            isCreator={isCreator}
-            pendingRequestsCount={pendingRequestsCount}
-            onAddBall={handleAddBall}
-            onExtraPress={(type) => setExtraBallModal({ visible: true, type })}
-            onWicketPress={() => setWicketModal({ ...INITIAL_WICKET_MODAL, visible: true, step: 1 })}
-            onStartMatch={handleStartMatch}
-            onReplacePlayer={setReplacingPlayer}
-            onTakeBreak={handleTakeBreak}
-            onStartSecondInnings={handleStartSecondInnings}
-            onOpenScorersSheet={() => setScorersSheetVisible(true)}
-            colors={colors}
-            spacing={spacing}
-            borderRadius={borderRadius}
-            isDark={isDark}
-          />
-        ) : (
-          <SpectatorView
-            currentMatch={currentMatch}
-            score={score}
-            currentOver={currentOver}
-            target={target}
-            colors={colors}
-            spacing={spacing}
-            borderRadius={borderRadius}
-            isDark={isDark}
-            blinkAnim={blinkAnim}
-            canScore={canScore}
-            hasRequestedScorer={hasRequestedScorer}
-            requestingScorer={requestingScorer}
-            onRequestScorer={() => handleRequestScorer(currentMatch)}
-          />
-        )}
-      </ScrollView>
+      <ResponsiveShell maxWidth={680}>
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 24) }}
+          showsVerticalScrollIndicator={false}
+        >
+          {viewMode === 'scoring' ? (
+            <ScoringView
+              currentMatch={currentMatch}
+              score={score}
+              currentOver={currentOver}
+              lastPressed={lastPressed}
+              isLoading={isLoading}
+              isCreator={isCreator}
+              pendingRequestsCount={pendingRequestsCount}
+              onAddBall={handleAddBall}
+              onUndoBall={handleUndoBall}
+              canUndo={canUndo}
+              isOffline={isOffline}
+              onExtraPress={(type) => setExtraBallModal({ visible: true, type })}
+              onWicketPress={() => setWicketModal({ ...INITIAL_WICKET_MODAL, visible: true, step: 1 })}
+              onStartMatch={handleStartMatch}
+              onReplacePlayer={setReplacingPlayer}
+              onTakeBreak={handleTakeBreak}
+              onStartSecondInnings={handleStartSecondInnings}
+              onOpenScorersSheet={() => setScorersSheetVisible(true)}
+              colors={colors}
+              spacing={spacing}
+              borderRadius={borderRadius}
+              isDark={isDark}
+            />
+          ) : (
+            <SpectatorView
+              currentMatch={currentMatch}
+              score={score}
+              currentOver={currentOver}
+              target={target}
+              colors={colors}
+              spacing={spacing}
+              borderRadius={borderRadius}
+              isDark={isDark}
+              blinkAnim={blinkAnim}
+              canScore={canScore}
+              hasRequestedScorer={hasRequestedScorer}
+              requestingScorer={requestingScorer}
+              onRequestScorer={() => handleRequestScorer(currentMatch)}
+            />
+          )}
+        </ScrollView>
+      </ResponsiveShell>
 
       {/* Scorers & Requests Sheet */}
       <ScorersSheetModal
@@ -949,111 +1419,386 @@ function LiveMatchScreen() {
         onRespondRequest={handleRespondScorerRequest}
       />
 
+      {/* Report / Block Host Sheet */}
+      <ReportModal
+        visible={reportModalVisible}
+        onClose={() => setReportModalVisible(false)}
+        targetType="match"
+        targetId={currentMatch?.matchId || matchId}
+        targetUserId={creatorId || undefined}
+        targetUserName={currentMatch?.createdByUserId?.name || 'match host'}
+        onSubmitted={(res) => {
+          setReportModalVisible(false);
+          if (res?.blocked) {
+            handleGoBack();
+          }
+        }}
+      />
+
       {/* Player Picker Bottom Sheet */}
       <Modal
         visible={!!replacingPlayer}
         animationType="slide"
         transparent
-        onRequestClose={() => setReplacingPlayer(null)}
+        onRequestClose={closePlayerPicker}
+        accessibilityViewIsModal
       >
-        <View style={[styles.modalOverlay, { backgroundColor: colors.overlay }]}>
-          <TouchableOpacity style={{ flex: 1 }} activeOpacity={1} onPress={() => setReplacingPlayer(null)} />
+        <KeyboardAvoidingView
+          style={[styles.modalOverlay, { backgroundColor: colors.overlay }]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <TouchableOpacity
+            style={{ flex: 1 }}
+            activeOpacity={1}
+            onPress={closePlayerPicker}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss player picker"
+          />
           <View style={[styles.modalContent, { backgroundColor: colors.sheetBg }]}>
             <View style={styles.grabberRow}>
               <View style={[styles.grabber, { backgroundColor: colors.border }]} />
             </View>
             <View style={[styles.modalHeader, { borderBottomColor: colors.hairline }]}>
-              <View>
+              <View style={{ flex: 1 }}>
                 <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-                  Select{' '}
-                  {replacingPlayer?.role === 'striker'
-                    ? 'Striker'
-                    : replacingPlayer?.role === 'nonStriker'
-                      ? 'Non-Striker'
-                      : 'Bowler'}
+                  {showSquadReplace
+                    ? 'Replace Squad Player'
+                    : `Select ${
+                        replacingPlayer?.role === 'striker'
+                          ? 'Striker'
+                          : replacingPlayer?.role === 'nonStriker'
+                            ? 'Non-Striker'
+                            : 'Bowler'
+                      }`}
                 </Text>
                 <Text style={[styles.modalTeamLabel, { color: colors.textSecondary }]}>
                   {getTeamNameForRole(replacingPlayer?.role)}
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => setReplacingPlayer(null)}>
+              <TouchableOpacity
+                onPress={closePlayerPicker}
+                accessibilityRole="button"
+                accessibilityLabel="Close player picker"
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <FlatList
-              data={getPlayersForRole(replacingPlayer?.role)}
-              keyExtractor={(item, index) => `${getPlayerId(item)}-${index}`}
-              renderItem={({ item }) => {
-                const pid = getPlayerId(item);
-                const isCurrent = isCurrentPlayer(item, replacingPlayer?.role);
-                const onField = isOnField(item);
-                const stats = currentMatch?.scorecard?.batting?.[pid];
-                const isOut =
-                  (replacingPlayer?.role === 'striker' || replacingPlayer?.role === 'nonStriker') &&
-                  stats?.status &&
-                  stats.status !== 'not out' &&
-                  stats.status !== 'yet to bat';
-                const isDisabled = isCurrent || isOut || onField;
-                const bowlStats = currentMatch?.scorecard?.bowling?.[pid];
+            {canScore && currentMatch?.status !== 'completed' && (
+              <View style={[styles.replaceToggleBar, { borderBottomColor: colors.hairline }]}>
+                <TouchableOpacity
+                  style={[styles.replaceToggleBtn, { backgroundColor: colors.chipBg }]}
+                  onPress={() => {
+                    if (showSquadReplace) {
+                      setShowSquadReplace(false);
+                    } else {
+                      handleOpenSquadReplace();
+                    }
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    showSquadReplace ? 'Back to squad list' : 'Replace squad player'
+                  }
+                >
+                  <Ionicons
+                    name={showSquadReplace ? 'arrow-back-outline' : 'swap-horizontal-outline'}
+                    size={16}
+                    color={linkColor}
+                  />
+                  <Text style={[styles.replaceToggleText, { color: linkColor }]}>
+                    {showSquadReplace ? 'Back to squad' : 'Replace squad player'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
 
-                return (
+            {showSquadReplace ? (
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={styles.replacePaneContent}
+                keyboardShouldPersistTaps="handled"
+              >
+                <Text style={[styles.replaceSectionLabel, { color: colors.textSecondary }]}>
+                  Squad player to replace
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.replaceTargetRow}
+                >
+                  {getPlayersForRole(replacingPlayer?.role).map((p, idx) => {
+                    const selected =
+                      replaceTarget &&
+                      getPlayerId(replaceTarget) === getPlayerId(p) &&
+                      replaceTarget.nameSnapshot === p.nameSnapshot;
+                    return (
+                      <TouchableOpacity
+                        key={`${getPlayerId(p)}-${idx}`}
+                        style={[
+                          styles.replaceTargetChip,
+                          {
+                            backgroundColor: selected ? colors.chipActiveBg : colors.chipBg,
+                            borderColor: selected ? colors.chipActiveBg : colors.hairline,
+                          },
+                        ]}
+                        onPress={() => setReplaceTarget(p)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Select ${p.nameSnapshot || 'player'} to replace`}
+                        accessibilityState={{ selected: Boolean(selected) }}
+                      >
+                        <Text
+                          style={[
+                            styles.replaceTargetChipText,
+                            { color: selected ? colors.chipActiveText : colors.textPrimary },
+                          ]}
+                        >
+                          {p.nameSnapshot || 'Unknown'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <Text style={[styles.replaceSectionLabel, { color: colors.textSecondary }]}>
+                  Search registered player
+                </Text>
+                <View
+                  style={[
+                    styles.replaceInputRow,
+                    { backgroundColor: colors.chipBg, borderColor: colors.hairline },
+                  ]}
+                >
+                  <Ionicons name="search-outline" size={18} color={colors.textSecondary} />
+                  <TextInput
+                    style={[styles.replaceInput, { color: colors.textPrimary }]}
+                    value={replaceSearchQuery}
+                    onChangeText={handleReplaceSearchChange}
+                    placeholder="Search player name..."
+                    placeholderTextColor={colors.textTertiary}
+                    autoCorrect={false}
+                    accessibilityLabel="Search registered player"
+                  />
+                  {searchingPlayers ? (
+                    <ActivityIndicator size="small" color={linkColor} />
+                  ) : replaceSearchQuery.length > 0 ? (
+                    <TouchableOpacity
+                      onPress={() => handleReplaceSearchChange('')}
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear search"
+                    >
+                      <Ionicons name="close-circle" size={18} color={colors.textSecondary} />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+
+                {replaceSearchError ? (
+                  <Text style={[styles.replaceHelperText, { color: dangerTextColor }]}>
+                    {replaceSearchError}
+                  </Text>
+                ) : null}
+
+                {replaceSearchResults.map((p, idx) => {
+                  const displayName = (
+                    p.displayName ||
+                    p.userId?.name ||
+                    p.name ||
+                    'Player'
+                  ).trim();
+                  const userObjId = p.userId?._id || p.userId || p._id;
+                  const isInviting = invitingUserId === String(userObjId);
+                  return (
+                    <View
+                      key={p._id || String(userObjId) || String(idx)}
+                      style={[styles.replaceResultRow, { borderBottomColor: colors.hairline }]}
+                    >
+                      <Avatar uri={p.userId?.avatar} name={displayName} size={36} />
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[styles.playerName, { color: colors.textPrimary }]}
+                          numberOfLines={1}
+                        >
+                          {displayName}
+                        </Text>
+                        <Text
+                          style={{ color: colors.textSecondary, fontSize: 12 }}
+                          numberOfLines={1}
+                        >
+                          {toHandle(p.userId?.name || displayName)}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={[styles.inlineSecondaryBtn, { borderColor: colors.hairline }]}
+                        onPress={() => handleInvitePlayerFromPicker(p)}
+                        disabled={isInviting || replacingSquad}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Invite ${displayName}`}
+                      >
+                        {isInviting ? (
+                          <ActivityIndicator size="small" color={linkColor} />
+                        ) : (
+                          <Text style={[styles.inlineSecondaryBtnText, { color: colors.textPrimary }]}>
+                            Invite
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[
+                          styles.inlinePrimaryBtn,
+                          { backgroundColor: colors.primary },
+                          (!replaceTarget || replacingSquad) && { opacity: 0.5 },
+                        ]}
+                        onPress={() =>
+                          handleConfirmSquadReplace({
+                            newPlayerId: p._id || null,
+                            newName: displayName,
+                          })
+                        }
+                        disabled={!replaceTarget || replacingSquad}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Replace with ${displayName}`}
+                      >
+                        <Text style={styles.inlinePrimaryBtnText}>Replace</Text>
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
+
+                {!searchingPlayers &&
+                  replaceSearchQuery.trim().length >= 2 &&
+                  replaceSearchResults.length === 0 &&
+                  !replaceSearchError && (
+                    <Text style={[styles.replaceHelperText, { color: colors.textSecondary }]}>
+                      No registered players found. You can add a guest player below.
+                    </Text>
+                  )}
+
+                <View style={[styles.replaceDivider, { backgroundColor: colors.hairline }]} />
+
+                <Text style={[styles.replaceSectionLabel, { color: colors.textSecondary }]}>
+                  Or replace with guest player
+                </Text>
+                <View style={styles.guestReplaceRow}>
+                  <TextInput
+                    style={[
+                      styles.guestInput,
+                      {
+                        backgroundColor: colors.chipBg,
+                        borderColor: colors.hairline,
+                        color: colors.textPrimary,
+                      },
+                    ]}
+                    value={replaceGuestName}
+                    onChangeText={setReplaceGuestName}
+                    placeholder="Guest player name"
+                    placeholderTextColor={colors.textTertiary}
+                    maxLength={40}
+                    accessibilityLabel="Enter guest player name"
+                  />
                   <TouchableOpacity
                     style={[
-                      styles.playerItem,
-                      { borderBottomColor: colors.hairline },
-                      isCurrent && { backgroundColor: colors.primaryContainer },
-                      (isOut || (!isCurrent && onField)) && { opacity: 0.55 },
+                      styles.guestSubmitBtn,
+                      { backgroundColor: colors.primary },
+                      (!replaceTarget || !replaceGuestName.trim() || replacingSquad) && {
+                        opacity: 0.5,
+                      },
                     ]}
-                    onPress={() => !isDisabled && handleReplace(item)}
-                    disabled={isDisabled}
+                    onPress={() =>
+                      handleConfirmSquadReplace({
+                        newPlayerId: null,
+                        newName: replaceGuestName,
+                      })
+                    }
+                    disabled={!replaceTarget || !replaceGuestName.trim() || replacingSquad}
+                    accessibilityRole="button"
+                    accessibilityLabel="Replace with guest player"
                   >
-                    <Avatar uri={item.playerId?.userId?.avatar} name={item.nameSnapshot || '?'} size={40} />
-                    <View style={{ flex: 1 }}>
-                      <Text
-                        style={[
-                          styles.playerName,
-                          { color: isCurrent ? colors.primary : colors.textPrimary },
-                          isOut && { textDecorationLine: 'line-through', color: colors.textTertiary },
-                        ]}
-                      >
-                        {item.nameSnapshot || 'Unknown'}
-                      </Text>
-                      {isCurrent && (
-                        <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>
-                          Active {replacingPlayer?.role}
-                        </Text>
-                      )}
-                      {!isCurrent && onField && !isOut && (
-                        <Text style={{ color: colors.textSecondary, fontSize: 12 }}>On field</Text>
-                      )}
-                      {isOut && (
-                        <Text style={{ color: colors.danger, fontSize: 12 }}>{stats.status}</Text>
-                      )}
-                      {replacingPlayer?.role === 'bowler' && bowlStats && bowlStats.balls > 0 && (
-                        <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
-                          {formatOvers(bowlStats.balls)} • {bowlStats.wickets}W / {bowlStats.runs}R
-                        </Text>
-                      )}
-                    </View>
-                    {isCurrent ? (
-                      <Ionicons name="checkmark-circle" size={20} color={colors.primary} />
-                    ) : !isDisabled ? (
-                      <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
-                    ) : null}
+                    {replacingSquad ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.inlinePrimaryBtnText}>Replace</Text>
+                    )}
                   </TouchableOpacity>
-                );
-              }}
-              ListEmptyComponent={
-                <View style={styles.emptyContainer}>
-                  <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
-                    No players found in this team.
-                  </Text>
                 </View>
-              }
-            />
+              </ScrollView>
+            ) : (
+              <FlatList
+                data={getPlayersForRole(replacingPlayer?.role)}
+                keyExtractor={(item, index) => `${getPlayerId(item)}-${index}`}
+                renderItem={({ item }) => {
+                  const pid = getPlayerId(item);
+                  const isCurrent = isCurrentPlayer(item, replacingPlayer?.role);
+                  const onField = isOnField(item);
+                  const stats = currentMatch?.scorecard?.batting?.[pid];
+                  const isOut =
+                    (replacingPlayer?.role === 'striker' || replacingPlayer?.role === 'nonStriker') &&
+                    stats?.status &&
+                    stats.status !== 'not out' &&
+                    stats.status !== 'yet to bat';
+                  const isDisabled = isCurrent || isOut || onField;
+                  const bowlStats = currentMatch?.scorecard?.bowling?.[pid];
+
+                  return (
+                    <TouchableOpacity
+                      style={[
+                        styles.playerItem,
+                        { borderBottomColor: colors.hairline },
+                        isCurrent && { backgroundColor: colors.primaryContainer },
+                        (isOut || (!isCurrent && onField)) && { opacity: 0.55 },
+                      ]}
+                      onPress={() => !isDisabled && handleReplace(item)}
+                      disabled={isDisabled}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Select ${item.nameSnapshot || 'Unknown'}`}
+                      accessibilityState={{ disabled: isDisabled, selected: isCurrent }}
+                    >
+                      <Avatar uri={item.playerId?.userId?.avatar} name={item.nameSnapshot || '?'} size={40} />
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.playerName,
+                            { color: isCurrent ? linkColor : colors.textPrimary },
+                            isOut && { textDecorationLine: 'line-through', color: colors.textTertiary },
+                          ]}
+                        >
+                          {item.nameSnapshot || 'Unknown'}
+                        </Text>
+                        {isCurrent && (
+                          <Text style={{ color: linkColor, fontSize: 12, fontWeight: '600' }}>
+                            Active {replacingPlayer?.role}
+                          </Text>
+                        )}
+                        {!isCurrent && onField && !isOut && (
+                          <Text style={{ color: colors.textSecondary, fontSize: 12 }}>On field</Text>
+                        )}
+                        {isOut && (
+                          <Text style={{ color: dangerTextColor, fontSize: 12 }}>{stats.status}</Text>
+                        )}
+                        {replacingPlayer?.role === 'bowler' && bowlStats && bowlStats.balls > 0 && (
+                          <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
+                            {formatOvers(bowlStats.balls)} • {bowlStats.wickets}W / {bowlStats.runs}R
+                          </Text>
+                        )}
+                      </View>
+                      {isCurrent ? (
+                        <Ionicons name="checkmark-circle" size={20} color={linkColor} />
+                      ) : !isDisabled ? (
+                        <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                }}
+                ListEmptyComponent={
+                  <View style={styles.emptyContainer}>
+                    <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+                      No players found in this team.
+                    </Text>
+                  </View>
+                }
+              />
+            )}
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       <ActionRequiredModal
@@ -1102,7 +1847,12 @@ function LiveMatchScreen() {
                   Select additional runs or wicket for this delivery
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => setExtraBallModal({ visible: false, type: null })}>
+              <TouchableOpacity
+                onPress={() => setExtraBallModal({ visible: false, type: null })}
+                accessibilityRole="button"
+                accessibilityLabel="Close extra ball options"
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -1120,7 +1870,7 @@ function LiveMatchScreen() {
                         style={[styles.extraRunBtn, { backgroundColor: colors.primaryContainer }]}
                         onPress={() => handleExtraBallSelect(r, false)}
                       >
-                        <Text style={[styles.extraRunText, { color: colors.primary }]}>{r}</Text>
+                        <Text style={[styles.extraRunText, { color: linkColor }]}>{r}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -1145,7 +1895,7 @@ function LiveMatchScreen() {
               </View>
 
               <TouchableOpacity
-                style={[styles.extraWicketBtn, { backgroundColor: colors.danger }]}
+                style={[styles.extraWicketBtn, { backgroundColor: badgeDangerBg }]}
                 onPress={() => {
                   const extraType = extraBallModal.type;
                   setExtraBallModal({ visible: false, type: null });
@@ -1176,7 +1926,7 @@ function LiveMatchScreen() {
             </View>
             <View style={[styles.modalHeader, { borderBottomColor: colors.hairline }]}>
               <View>
-                <Text style={[styles.modalTitle, { color: colors.danger }]}>Wicket Details</Text>
+                <Text style={[styles.modalTitle, { color: dangerTextColor }]}>Wicket Details</Text>
                 <Text style={[styles.modalTeamLabel, { color: colors.textSecondary }]}>
                   {wicketModal.step === 1
                     ? 'Select dismissal type'
@@ -1185,7 +1935,12 @@ function LiveMatchScreen() {
                       : 'Select out player'}
                 </Text>
               </View>
-              <TouchableOpacity onPress={resetWicketModal}>
+              <TouchableOpacity
+                onPress={resetWicketModal}
+                accessibilityRole="button"
+                accessibilityLabel="Close wicket details"
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -1315,11 +2070,17 @@ function createStyles(colors, insets) {
       flex: 1,
       backgroundColor: '#000000',
     },
-    reelsTopBar: {
+    reelsTopBarWrap: {
       position: 'absolute',
-      left: 16,
-      right: 16,
+      left: 0,
+      right: 0,
       zIndex: 10,
+      alignItems: 'center',
+    },
+    reelsTopBar: {
+      width: '100%',
+      maxWidth: 460,
+      paddingHorizontal: 16,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
@@ -1342,8 +2103,31 @@ function createStyles(colors, insets) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    reelsCenterPadded: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 20,
+    },
+    reelsErrorCard: {
+      width: '100%',
+      maxWidth: 400,
+      borderRadius: 16,
+      borderWidth: StyleSheet.hairlineWidth,
+      overflow: 'hidden',
+    },
+    reelsEmptyWrap: {
+      width: '100%',
+      maxWidth: 460,
+      alignSelf: 'center',
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 32,
+    },
     reelSlide: {
       width: '100%',
+      maxWidth: 460,
+      alignSelf: 'center',
       backgroundColor: '#0B0D11',
       justifyContent: 'center',
       position: 'relative',
@@ -1514,10 +2298,131 @@ function createStyles(colors, insets) {
       justifyContent: 'flex-end',
     },
     modalContent: {
+      width: '100%',
+      maxWidth: 680,
+      alignSelf: 'center',
       height: '72%',
       borderTopLeftRadius: 16,
       borderTopRightRadius: 16,
       paddingBottom: Math.max(insets.bottom, 16),
+    },
+    replaceToggleBar: {
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+    },
+    replaceToggleBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      height: 38,
+      borderRadius: 8,
+    },
+    replaceToggleText: {
+      fontSize: 13.5,
+      fontWeight: '600',
+    },
+    replacePaneContent: {
+      paddingHorizontal: 16,
+      paddingTop: 14,
+      paddingBottom: 24,
+      gap: 10,
+    },
+    replaceSectionLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      marginTop: 4,
+    },
+    replaceTargetRow: {
+      gap: 8,
+      paddingVertical: 4,
+    },
+    replaceTargetChip: {
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 16,
+      borderWidth: StyleSheet.hairlineWidth,
+    },
+    replaceTargetChipText: {
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    replaceInputRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      height: 42,
+      borderRadius: 10,
+      borderWidth: StyleSheet.hairlineWidth,
+    },
+    replaceInput: {
+      flex: 1,
+      fontSize: 14,
+      height: 40,
+    },
+    replaceHelperText: {
+      fontSize: 12.5,
+      lineHeight: 18,
+    },
+    replaceResultRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingVertical: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+    },
+    inlineSecondaryBtn: {
+      height: 32,
+      minWidth: 58,
+      paddingHorizontal: 10,
+      borderRadius: 7,
+      borderWidth: StyleSheet.hairlineWidth,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    inlineSecondaryBtnText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+    },
+    inlinePrimaryBtn: {
+      height: 32,
+      minWidth: 66,
+      paddingHorizontal: 12,
+      borderRadius: 7,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    inlinePrimaryBtnText: {
+      color: '#FFFFFF',
+      fontSize: 12.5,
+      fontWeight: '700',
+    },
+    replaceDivider: {
+      height: StyleSheet.hairlineWidth,
+      marginVertical: 8,
+    },
+    guestReplaceRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    guestInput: {
+      flex: 1,
+      height: 42,
+      paddingHorizontal: 12,
+      borderRadius: 10,
+      borderWidth: StyleSheet.hairlineWidth,
+      fontSize: 14,
+    },
+    guestSubmitBtn: {
+      height: 42,
+      minWidth: 84,
+      paddingHorizontal: 14,
+      borderRadius: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     grabberRow: {
       alignItems: 'center',

@@ -6,19 +6,22 @@ import {
   StatusBar,
   Animated,
   TouchableOpacity,
-  Alert,
   ActivityIndicator,
   ScrollView,
+  Platform,
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '~/hooks/useTheme';
 import { matchApi } from '~/services/api';
 import { SCREENS } from '~/constants';
 import Header from '~/components/Header';
-import Button from '~/components/Button';
+import ResponsiveShell from '~/components/ResponsiveShell';
+import { ErrorState } from '~/components/StateViews';
+import { showAlert } from '~/utils/dialog';
 import { triggerMediumHaptic, triggerSuccessHaptic } from '~/utils/haptics';
+
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 /**
  * TossScreen — Clean Instagram stepped layout with 3D coin flip preserved.
@@ -33,6 +36,7 @@ function TossScreen() {
 
   const [match, setMatch] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [flipping, setFlipping] = useState(false);
   const [result, setResult] = useState(null);
   const [tossStep, setTossStep] = useState(1);
@@ -68,12 +72,14 @@ function TossScreen() {
   const fetchMatch = useCallback(async () => {
     if (!matchId) {
       setLoading(false);
-      Alert.alert('Error', 'Match ID is missing.');
+      setLoadError('Match ID is missing.');
+      showAlert('Error', 'Match ID is missing.');
       safeGoBack();
       return;
     }
 
     setLoading(true);
+    setLoadError(null);
     try {
       const response = await matchApi.getMatch(matchId);
       if (!isMountedRef.current) return;
@@ -81,13 +87,15 @@ function TossScreen() {
       if (response.success && response.data?.teams?.length >= 2) {
         setMatch(response.data);
       } else {
-        Alert.alert('Error', response?.message || 'Could not fetch valid match teams');
-        safeGoBack();
+        const msg = response?.message || 'Could not fetch valid match teams';
+        setLoadError(msg);
+        showAlert('Error', msg);
       }
     } catch (error) {
       if (!isMountedRef.current) return;
-      Alert.alert('Error', error?.message || 'An unexpected error occurred');
-      safeGoBack();
+      const msg = error?.message || 'An unexpected error occurred';
+      setLoadError(msg);
+      showAlert('Error', msg);
     } finally {
       if (isMountedRef.current) {
         setLoading(false);
@@ -100,10 +108,10 @@ function TossScreen() {
   }, [fetchMatch]);
 
   const handleFlip = () => {
-    if (flipping || !match?.teams || match.teams.length < 2) return;
+    if (flipping || !match?.teams || match.teams.length < 2 || match.status !== 'waiting') return;
 
     if (!selection) {
-      Alert.alert('Selection Required', `Please choose Heads or Tails for ${match.teams[0].name}`);
+      showAlert('Selection Required', `Please choose Heads or Tails for ${match.teams[0].name}`);
       return;
     }
 
@@ -117,12 +125,28 @@ function TossScreen() {
 
     const sequence = Animated.sequence([
       Animated.parallel([
-        Animated.timing(flipAnim, { toValue: toValue / 2, duration: 750, useNativeDriver: true }),
-        Animated.timing(scaleAnim, { toValue: 1.45, duration: 380, useNativeDriver: true }),
+        Animated.timing(flipAnim, {
+          toValue: toValue / 2,
+          duration: 750,
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+        Animated.timing(scaleAnim, {
+          toValue: 1.45,
+          duration: 380,
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
       ]),
       Animated.parallel([
-        Animated.timing(flipAnim, { toValue: toValue, duration: 1100, useNativeDriver: true }),
-        Animated.timing(scaleAnim, { toValue: 1, duration: 750, useNativeDriver: true }),
+        Animated.timing(flipAnim, {
+          toValue: toValue,
+          duration: 1100,
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+        Animated.timing(scaleAnim, {
+          toValue: 1,
+          duration: 750,
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
       ]),
     ]);
 
@@ -141,7 +165,7 @@ function TossScreen() {
   };
 
   const handleDecision = async (choice) => {
-    if (!matchId || saving) return;
+    if (!matchId || saving || match?.status !== 'waiting') return;
     setDecision(choice);
     setSaving(true);
     try {
@@ -159,14 +183,14 @@ function TossScreen() {
         if (startResponse.success) {
           navigation.replace(SCREENS.LIVE_MATCH, { matchId });
         } else {
-          Alert.alert('Error', startResponse?.message || 'Could not start match');
+          showAlert('Error', startResponse?.message || 'Could not start match');
         }
       } else {
-        Alert.alert('Error', response?.message || 'Could not save toss result');
+        showAlert('Error', response?.message || 'Could not save toss result');
       }
     } catch (error) {
       if (!isMountedRef.current) return;
-      Alert.alert('Error', error?.message || 'Failed to process toss');
+      showAlert('Error', error?.message || 'Failed to process toss');
     } finally {
       if (isMountedRef.current) {
         setSaving(false);
@@ -174,15 +198,107 @@ function TossScreen() {
     }
   };
 
-  if (loading || !match || !match.teams || match.teams.length < 2) {
+  if (loading) {
     return (
-      <View style={[styles.centered, { backgroundColor: colors.background }]}>
-        {loading ? (
+      <ResponsiveShell maxWidth={620}>
+        <View style={[styles.centered, { backgroundColor: colors.background }]}>
+          <StatusBar
+            barStyle={isDark ? 'light-content' : 'dark-content'}
+            backgroundColor={colors.background}
+          />
           <ActivityIndicator size="small" color={colors.textSecondary} />
-        ) : (
-          <Text style={{ color: colors.textSecondary, fontSize: 14 }}>Unable to load match details.</Text>
-        )}
-      </View>
+        </View>
+      </ResponsiveShell>
+    );
+  }
+
+  if (!match || !match.teams || match.teams.length < 2) {
+    return (
+      <ResponsiveShell maxWidth={620}>
+        <View style={styles.screen}>
+          <StatusBar
+            barStyle={isDark ? 'light-content' : 'dark-content'}
+            backgroundColor={colors.background}
+          />
+          <Header title="Match Toss" showBack onBack={safeGoBack} />
+          <ErrorState
+            title="Unable to load match"
+            message={loadError || 'Unable to load match details.'}
+            retryLabel="Retry"
+            onRetry={fetchMatch}
+            style={styles.stateFill}
+          />
+        </View>
+      </ResponsiveShell>
+    );
+  }
+
+  // Guard against already-tossed / live / break / completed matches
+  if (match.status !== 'waiting') {
+    const statusLabel =
+      match.status === 'completed'
+        ? 'Completed'
+        : match.status === 'break'
+          ? 'Innings Break'
+          : 'Live';
+    const tossWinner = match.toss?.winner;
+    const tossDecision = match.toss?.decision;
+
+    return (
+      <ResponsiveShell maxWidth={620}>
+        <View style={styles.screen}>
+          <StatusBar
+            barStyle={isDark ? 'light-content' : 'dark-content'}
+            backgroundColor={colors.background}
+          />
+          <Header
+            title="Match Toss"
+            showBack
+            onBack={safeGoBack}
+            rightComponent={<Text style={styles.matchCodeTag}>{match.matchId}</Text>}
+          />
+
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            <View style={styles.matchSummaryBar}>
+              <Text style={styles.matchVs}>
+                {match.teams[0].name} vs {match.teams[1].name}
+              </Text>
+              <Text style={styles.matchMeta}>
+                {(match.format || 'T20').toUpperCase()} • {match.overs} Overs
+              </Text>
+            </View>
+
+            <View style={styles.alreadyTossedBox}>
+              <View style={styles.statusChip}>
+                <Text style={styles.statusChipText}>{statusLabel.toUpperCase()}</Text>
+              </View>
+
+              <View style={styles.tossSummaryIcon}>
+                <Ionicons name="checkmark-circle-outline" size={34} color={colors.primary} />
+              </View>
+
+              <Text style={styles.winnerMsg}>Toss Already Completed</Text>
+              <Text style={styles.decisionPrompt}>
+                {tossWinner
+                  ? `${tossWinner} won the toss${
+                      tossDecision ? ` and elected to ${tossDecision} first` : ''
+                    }.`
+                  : `This match is currently ${statusLabel.toLowerCase()}.`}
+              </Text>
+
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                onPress={() => navigation.replace(SCREENS.LIVE_MATCH, { matchId })}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Open Live Match"
+              >
+                <Text style={styles.primaryBtnText}>Open Live Match</Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </View>
+      </ResponsiveShell>
     );
   }
 
@@ -202,162 +318,213 @@ function TossScreen() {
     ],
   });
 
+  const flipDisabled = !selection || flipping;
+
   return (
-    <View style={styles.screen}>
-      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
-      <Header
-        title="Match Toss"
-        showBack
-        onBack={safeGoBack}
-        rightComponent={<Text style={styles.matchCodeTag}>{match.matchId}</Text>}
-      />
+    <ResponsiveShell maxWidth={620}>
+      <View style={styles.screen}>
+        <StatusBar
+          barStyle={isDark ? 'light-content' : 'dark-content'}
+          backgroundColor={colors.background}
+        />
+        <Header
+          title="Match Toss"
+          showBack
+          onBack={safeGoBack}
+          rightComponent={<Text style={styles.matchCodeTag}>{match.matchId}</Text>}
+        />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.matchSummaryBar}>
-          <Text style={styles.matchVs}>
-            {match.teams[0].name} vs {match.teams[1].name}
-          </Text>
-          <Text style={styles.matchMeta}>
-            {(match.format || 'T20').toUpperCase()} • {match.overs} Overs
-          </Text>
-        </View>
-
-        {tossStep === 1 && (
-          <View style={styles.stepBox}>
-            <Text style={styles.callLabel}>{match.teams[0].name}'s Call</Text>
-            <View style={styles.selectionRow}>
-              <TouchableOpacity
-                style={[styles.selectionBtn, selection === 'heads' && styles.selectionBtnActive]}
-                onPress={() => setSelection('heads')}
-              >
-                <Text style={[styles.selectionLetter, selection === 'heads' && { color: '#FFFFFF' }]}>H</Text>
-                <Text style={[styles.selectionText, selection === 'heads' && { color: '#FFFFFF' }]}>Heads</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.selectionBtn, selection === 'tails' && styles.selectionBtnActive]}
-                onPress={() => setSelection('tails')}
-              >
-                <Text style={[styles.selectionLetter, selection === 'tails' && { color: '#FFFFFF' }]}>T</Text>
-                <Text style={[styles.selectionText, selection === 'tails' && { color: '#FFFFFF' }]}>Tails</Text>
-              </TouchableOpacity>
-            </View>
+        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+          <View style={styles.matchSummaryBar}>
+            <Text style={styles.matchVs}>
+              {match.teams[0].name} vs {match.teams[1].name}
+            </Text>
+            <Text style={styles.matchMeta}>
+              {(match.format || 'T20').toUpperCase()} • {match.overs} Overs
+            </Text>
           </View>
-        )}
 
-        <View style={styles.coinContainer}>
-          <Animated.View
-            style={[
-              styles.coinWrapper,
-              {
-                transform: [{ perspective: 1000 }, { scale: scaleAnim }],
-              },
-            ]}
-          >
-            <Animated.View
-              style={[
-                styles.coinFace,
-                { transform: [{ rotateY }], backfaceVisibility: 'hidden' },
-              ]}
-            >
-              <LinearGradient colors={['#FDB931', '#B8860B', '#FDB931']} style={styles.coinGradient}>
-                <View style={styles.coinInner}>
-                  <Text style={styles.coinText}>H</Text>
-                  <Text style={styles.coinLabel}>HEADS</Text>
-                </View>
-              </LinearGradient>
-            </Animated.View>
+          {tossStep === 1 && (
+            <View style={styles.stepBox}>
+              <Text style={styles.callLabel}>{match.teams[0].name}'s Call</Text>
+              <View style={styles.selectionRow}>
+                <TouchableOpacity
+                  style={[styles.selectionBtn, selection === 'heads' && styles.selectionBtnActive]}
+                  onPress={() => setSelection('heads')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Call Heads"
+                  accessibilityState={{ selected: selection === 'heads' }}
+                >
+                  <Text style={[styles.selectionLetter, selection === 'heads' && { color: '#FFFFFF' }]}>
+                    H
+                  </Text>
+                  <Text style={[styles.selectionText, selection === 'heads' && { color: '#FFFFFF' }]}>
+                    Heads
+                  </Text>
+                </TouchableOpacity>
 
-            <Animated.View
-              style={[
-                styles.coinFace,
-                { position: 'absolute', transform: [{ rotateY: rotateYBack }], backfaceVisibility: 'hidden' },
-              ]}
-            >
-              <LinearGradient colors={['#FDB931', '#B8860B', '#FDB931']} style={styles.coinGradient}>
-                <View style={styles.coinInner}>
-                  <Text style={styles.coinText}>T</Text>
-                  <Text style={styles.coinLabel}>TAILS</Text>
-                </View>
-              </LinearGradient>
-            </Animated.View>
-          </Animated.View>
-
-          {result && !flipping && (
-            <View style={styles.resultChip}>
-              <Text style={styles.resultChipText}>{result.toUpperCase()}</Text>
+                <TouchableOpacity
+                  style={[styles.selectionBtn, selection === 'tails' && styles.selectionBtnActive]}
+                  onPress={() => setSelection('tails')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Call Tails"
+                  accessibilityState={{ selected: selection === 'tails' }}
+                >
+                  <Text style={[styles.selectionLetter, selection === 'tails' && { color: '#FFFFFF' }]}>
+                    T
+                  </Text>
+                  <Text style={[styles.selectionText, selection === 'tails' && { color: '#FFFFFF' }]}>
+                    Tails
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           )}
-        </View>
 
-        {tossStep === 1 && (
-          <View style={{ width: '100%', paddingHorizontal: 16 }}>
-            <Button title="Flip Coin" onPress={handleFlip} disabled={!selection || flipping} size="lg" />
-          </View>
-        )}
+          <View style={styles.coinContainer}>
+            <Animated.View
+              style={[
+                styles.coinWrapper,
+                {
+                  transform: [{ perspective: 1000 }, { scale: scaleAnim }],
+                },
+              ]}
+              accessible
+              accessibilityLabel={
+                result ? `Coin shows ${result}` : flipping ? 'Coin is flipping' : 'Toss coin'
+              }
+            >
+              <Animated.View
+                style={[
+                  styles.coinFace,
+                  { transform: [{ rotateY }], backfaceVisibility: 'hidden' },
+                ]}
+              >
+                <View style={styles.coinSurface}>
+                  <View style={styles.coinInner}>
+                    <Text style={styles.coinText}>H</Text>
+                    <Text style={styles.coinLabel}>HEADS</Text>
+                  </View>
+                </View>
+              </Animated.View>
 
-        {tossStep === 3 && (
-          <View style={styles.decisionBox}>
-            {tossCount > 1 && (
-              <View style={styles.retossBadge}>
-                <Ionicons name="refresh" size={13} color={colors.primary} />
-                <Text style={styles.retossBadgeText}>Toss #{tossCount}</Text>
+              <Animated.View
+                style={[
+                  styles.coinFace,
+                  {
+                    position: 'absolute',
+                    transform: [{ rotateY: rotateYBack }],
+                    backfaceVisibility: 'hidden',
+                  },
+                ]}
+              >
+                <View style={styles.coinSurface}>
+                  <View style={styles.coinInner}>
+                    <Text style={styles.coinText}>T</Text>
+                    <Text style={styles.coinLabel}>TAILS</Text>
+                  </View>
+                </View>
+              </Animated.View>
+            </Animated.View>
+
+            {result && !flipping && (
+              <View style={styles.resultChip}>
+                <Text style={styles.resultChipText}>{result.toUpperCase()}</Text>
               </View>
             )}
-            <Text style={styles.winnerMsg}>{winner} won the toss</Text>
-            <Text style={styles.decisionPrompt}>Choose to bat or bowl first</Text>
+          </View>
 
-            <View style={styles.decisionRow}>
+          {tossStep === 1 && (
+            <View style={styles.ctaWrap}>
               <TouchableOpacity
-                style={[styles.decisionBtn, decision === 'bat' && { backgroundColor: colors.primary }]}
-                onPress={() => handleDecision('bat')}
-                disabled={saving}
+                style={[styles.primaryBtn, flipDisabled && styles.primaryBtnDisabled]}
+                onPress={handleFlip}
+                disabled={flipDisabled}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Flip Coin"
+                accessibilityState={{ disabled: flipDisabled }}
               >
-                <MaterialCommunityIcons
-                  name="cricket"
-                  size={28}
-                  color={decision === 'bat' ? '#FFFFFF' : colors.textPrimary}
-                />
-                <Text style={[styles.decisionText, decision === 'bat' && { color: '#FFFFFF' }]}>Bat</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.decisionBtn, decision === 'bowl' && { backgroundColor: colors.primary }]}
-                onPress={() => handleDecision('bowl')}
-                disabled={saving}
-              >
-                <MaterialCommunityIcons
-                  name="tennis-ball"
-                  size={28}
-                  color={decision === 'bowl' ? '#FFFFFF' : colors.textPrimary}
-                />
-                <Text style={[styles.decisionText, decision === 'bowl' && { color: '#FFFFFF' }]}>Bowl</Text>
+                <Text style={styles.primaryBtnText}>{flipping ? 'Flipping...' : 'Flip Coin'}</Text>
               </TouchableOpacity>
             </View>
+          )}
 
-            {saving && <ActivityIndicator color={colors.primary} style={{ marginTop: 16 }} />}
+          {tossStep === 3 && (
+            <View style={styles.decisionBox}>
+              {tossCount > 1 && (
+                <View style={styles.retossBadge}>
+                  <Ionicons name="refresh" size={13} color={colors.primary} />
+                  <Text style={styles.retossBadgeText}>Toss #{tossCount}</Text>
+                </View>
+              )}
+              <Text style={styles.winnerMsg}>{winner} won the toss</Text>
+              <Text style={styles.decisionPrompt}>Choose to bat or bowl first</Text>
 
-            {!saving && (
-              <TouchableOpacity
-                style={styles.retossBtn}
-                onPress={() => {
-                  setResult(null);
-                  setWinner(null);
-                  setDecision(null);
-                  setSelection(null);
-                  flipAnim.setValue(0);
-                  scaleAnim.setValue(1);
-                  setTossStep(1);
-                }}
-              >
-                <Ionicons name="refresh" size={16} color={colors.textSecondary} />
-                <Text style={styles.retossBtnText}>Re-toss</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
-      </ScrollView>
-    </View>
+              <View style={styles.decisionRow}>
+                <TouchableOpacity
+                  style={[styles.decisionBtn, decision === 'bat' && { backgroundColor: colors.primary }]}
+                  onPress={() => handleDecision('bat')}
+                  disabled={saving}
+                  accessibilityRole="button"
+                  accessibilityLabel="Elect to bat first"
+                  accessibilityState={{ selected: decision === 'bat', disabled: saving }}
+                >
+                  <MaterialCommunityIcons
+                    name="cricket"
+                    size={28}
+                    color={decision === 'bat' ? '#FFFFFF' : colors.textPrimary}
+                  />
+                  <Text style={[styles.decisionText, decision === 'bat' && { color: '#FFFFFF' }]}>
+                    Bat
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.decisionBtn, decision === 'bowl' && { backgroundColor: colors.primary }]}
+                  onPress={() => handleDecision('bowl')}
+                  disabled={saving}
+                  accessibilityRole="button"
+                  accessibilityLabel="Elect to bowl first"
+                  accessibilityState={{ selected: decision === 'bowl', disabled: saving }}
+                >
+                  <MaterialCommunityIcons
+                    name="tennis-ball"
+                    size={28}
+                    color={decision === 'bowl' ? '#FFFFFF' : colors.textPrimary}
+                  />
+                  <Text style={[styles.decisionText, decision === 'bowl' && { color: '#FFFFFF' }]}>
+                    Bowl
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {saving && <ActivityIndicator color={colors.primary} style={{ marginTop: 16 }} />}
+
+              {!saving && (
+                <TouchableOpacity
+                  style={styles.retossBtn}
+                  onPress={() => {
+                    setResult(null);
+                    setWinner(null);
+                    setDecision(null);
+                    setSelection(null);
+                    flipAnim.setValue(0);
+                    scaleAnim.setValue(1);
+                    setTossStep(1);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Re-toss coin"
+                >
+                  <Ionicons name="refresh" size={16} color={colors.textSecondary} />
+                  <Text style={styles.retossBtnText}>Re-toss</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+        </ScrollView>
+      </View>
+    </ResponsiveShell>
   );
 }
 
@@ -371,6 +538,9 @@ function createStyles(colors) {
       flex: 1,
       justifyContent: 'center',
       alignItems: 'center',
+    },
+    stateFill: {
+      flex: 1,
     },
     matchCodeTag: {
       fontSize: 12.5,
@@ -399,6 +569,36 @@ function createStyles(colors) {
     matchMeta: {
       fontSize: 13,
       color: colors.textSecondary,
+    },
+    alreadyTossedBox: {
+      width: '100%',
+      paddingHorizontal: 24,
+      paddingTop: 48,
+      alignItems: 'center',
+    },
+    statusChip: {
+      paddingHorizontal: 12,
+      paddingVertical: 4,
+      borderRadius: 6,
+      backgroundColor: colors.chipBg,
+      marginBottom: 18,
+    },
+    statusChipText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: colors.textPrimary,
+      letterSpacing: 0.4,
+    },
+    tossSummaryIcon: {
+      width: 68,
+      height: 68,
+      borderRadius: 34,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 16,
     },
     stepBox: {
       width: '100%',
@@ -460,10 +660,13 @@ function createStyles(colors) {
       borderRadius: 78,
       overflow: 'hidden',
     },
-    coinGradient: {
+    coinSurface: {
       width: '100%',
       height: '100%',
       borderRadius: 78,
+      backgroundColor: '#D4AF37',
+      borderWidth: 2,
+      borderColor: '#9A7B1C',
       justifyContent: 'center',
       alignItems: 'center',
       padding: 10,
@@ -473,7 +676,7 @@ function createStyles(colors) {
       height: '100%',
       borderRadius: 68,
       borderWidth: 2,
-      borderColor: 'rgba(255,255,255,0.45)',
+      borderColor: '#9A7B1C',
       justifyContent: 'center',
       alignItems: 'center',
     },
@@ -499,6 +702,27 @@ function createStyles(colors) {
       fontSize: 13,
       fontWeight: '700',
       color: colors.textPrimary,
+    },
+    ctaWrap: {
+      width: '100%',
+      paddingHorizontal: 16,
+    },
+    primaryBtn: {
+      width: '100%',
+      minHeight: 48,
+      borderRadius: 8,
+      backgroundColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 24,
+    },
+    primaryBtnDisabled: {
+      opacity: 0.45,
+    },
+    primaryBtnText: {
+      color: '#FFFFFF',
+      fontSize: 15,
+      fontWeight: '600',
     },
     decisionBox: {
       width: '100%',
@@ -530,8 +754,10 @@ function createStyles(colors) {
     decisionPrompt: {
       fontSize: 13.5,
       color: colors.textSecondary,
-      marginTop: 4,
-      marginBottom: 18,
+      textAlign: 'center',
+      marginTop: 6,
+      marginBottom: 20,
+      lineHeight: 19,
     },
     decisionRow: {
       flexDirection: 'row',

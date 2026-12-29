@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,11 +6,10 @@ import {
   TouchableOpacity,
   ScrollView,
   StatusBar,
-  Dimensions,
+  useWindowDimensions,
   ActivityIndicator,
   RefreshControl,
   Modal,
-  Alert,
   Share,
   Platform,
 } from 'react-native';
@@ -18,12 +17,19 @@ import { useSelector } from 'react-redux';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as WebBrowser from 'expo-web-browser';
+import * as Google from 'expo-auth-session/providers/google';
+import * as AppleAuthentication from 'expo-apple-authentication';
 
 import { useTheme } from '~/hooks/useTheme';
 import Header from '~/components/Header';
 import Avatar from '~/components/Avatar';
 import EditProfileModal from '~/components/EditProfileModal';
 import FollowListModal from '~/components/FollowListModal';
+import ResponsiveShell from '~/components/ResponsiveShell';
+import { ProfileSkeleton, ErrorState, EmptyState } from '~/components/StateViews';
+import { showToast } from '~/components/Toast';
+import { showAlert, showConfirm } from '~/utils/dialog';
 import { authService } from '~/services/authService';
 import { userApi } from '~/services/api';
 import {
@@ -39,10 +45,9 @@ import { ENV, SCREENS } from '~/constants';
 import { formatCompactCount, toHandle } from '~/utils/helpers';
 import { triggerLightHaptic } from '~/utils/haptics';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const GRID_GAP = 1.5;
-const TILE_WIDTH = (SCREEN_WIDTH - GRID_GAP * 2) / 3;
-const TILE_HEIGHT = Math.round(TILE_WIDTH * 1.28);
+
+WebBrowser.maybeCompleteAuthSession();
 
 // Configure Google Sign-In safely on native platforms only
 let GoogleSigninModule = null;
@@ -68,6 +73,7 @@ if (Platform.OS !== 'web') {
 const ProfileScreen = () => {
   const { colors, isDark, toggleTheme } = useTheme();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const user = useSelector(selectUser);
   const playerProfile = useSelector(selectPlayerProfile);
   const followersCount = useSelector(selectFollowersCount);
@@ -77,58 +83,186 @@ const ProfileScreen = () => {
   const error = useSelector(selectAuthError);
   const navigation = useNavigation();
 
+  const containerWidth = Math.min(windowWidth, 935);
+  const gridContentWidth = Math.max(240, containerWidth - (windowWidth >= 768 ? 2 : 0));
+  const tileWidth = Math.floor(((gridContentWidth - GRID_GAP * 2) / 3) * 10) / 10;
+  const tileHeight = Math.round(tileWidth * 1.28);
+
   const styles = useMemo(() => createStyles(colors, insets), [colors, insets]);
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileLoadError, setProfileLoadError] = useState(null);
   const [subTab, setSubTab] = useState('grid'); // 'grid' | 'stats' | 'saved'
   const [myMatches, setMyMatches] = useState([]);
   const [savedMatches, setSavedMatches] = useState([]);
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
   const [followModal, setFollowModal] = useState({ visible: false, mode: 'followers' });
+  const [appleAuthAvailable, setAppleAuthAvailable] = useState(false);
 
-  const loadProfileData = useCallback(async () => {
-    if (!isLoggedIn) return;
-    setIsRefreshing(true);
-    try {
-      await authService.refreshProfile();
-      const [matchesRes, bookmarksRes] = await Promise.all([
-        userApi.getMatchHistory(),
-        userApi.getBookmarks(),
-      ]);
-      if (matchesRes?.success) {
-        setMyMatches(matchesRes.data || []);
-      }
-      if (bookmarksRes?.success) {
-        setSavedMatches(bookmarksRes.data || []);
-      }
-    } catch (err) {
-      console.warn('[Profile] Error loading data:', err?.message);
-    } finally {
-      setIsRefreshing(false);
+  const hasLoadedOnceRef = useRef(false);
+  const handledWebAuthRef = useRef(null);
+
+  const [webAuthRequest, webAuthResponse, promptWebGoogleAsync] = Google.useIdTokenAuthRequest({
+    webClientId: ENV.GOOGLE.WEB_CLIENT_ID || '',
+    androidClientId: ENV.GOOGLE.ANDROID_CLIENT_ID || '',
+    iosClientId: ENV.GOOGLE.IOS_CLIENT_ID || '',
+  });
+
+  useEffect(() => {
+    let mounted = true;
+    if (Platform.OS === 'ios') {
+      AppleAuthentication.isAvailableAsync()
+        .then((available) => {
+          if (mounted) setAppleAuthAvailable(Boolean(available));
+        })
+        .catch(() => {
+          if (mounted) setAppleAuthAvailable(false);
+        });
     }
-  }, [isLoggedIn]);
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !webAuthResponse) return;
+    if (handledWebAuthRef.current === webAuthResponse) return;
+    handledWebAuthRef.current = webAuthResponse;
+
+    if (webAuthResponse.type === 'success') {
+      const idToken =
+        webAuthResponse.params?.id_token || webAuthResponse.authentication?.idToken;
+      if (!idToken) {
+        showAlert(
+          'Sign-In Failed',
+          'Google did not return an ID token. Please verify your Web OAuth Client ID and redirect URI.'
+        );
+        return;
+      }
+      authService.handleGoogleLogin(idToken).then((res) => {
+        if (!res?.success) {
+          showAlert(
+            'Sign-In Failed',
+            res?.message || 'Unable to verify your Google account with the server.'
+          );
+        } else {
+          showToast('Signed in with Google', 'success');
+        }
+      });
+    } else if (webAuthResponse.type === 'error') {
+      const errorMsg =
+        webAuthResponse.error?.message ||
+        webAuthResponse.params?.error_description ||
+        webAuthResponse.params?.error ||
+        'Google Sign-In could not be completed.';
+      showAlert('Sign-In Failed', errorMsg);
+    }
+  }, [webAuthResponse]);
+
+  useEffect(() => {
+    if (!menuVisible || Platform.OS !== 'web' || typeof window === 'undefined') {
+      return undefined;
+    }
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setMenuVisible(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuVisible]);
+
+  const loadProfileData = useCallback(
+    async (isRefresh = false) => {
+      if (!isLoggedIn) return;
+      if (isRefresh) {
+        setIsRefreshing(true);
+      } else if (!hasLoadedOnceRef.current) {
+        setProfileLoading(true);
+      }
+      setProfileLoadError(null);
+
+      try {
+        const [, matchesRes, bookmarksRes] = await Promise.all([
+          authService.refreshProfile(),
+          userApi.getMatchHistory(),
+          userApi.getBookmarks(),
+        ]);
+
+        if (matchesRes?.success === false) {
+          throw new Error(matchesRes.message || 'Could not load match history.');
+        }
+        if (bookmarksRes?.success === false) {
+          throw new Error(bookmarksRes.message || 'Could not load saved matches.');
+        }
+
+        setMyMatches(matchesRes?.data || []);
+        setSavedMatches(bookmarksRes?.data || []);
+        hasLoadedOnceRef.current = true;
+      } catch (err) {
+        const msg = err?.message || 'Unable to load your profile right now.';
+        console.warn('[Profile] Error loading data:', msg);
+        if (!hasLoadedOnceRef.current || !isRefresh) {
+          setProfileLoadError(msg);
+        } else {
+          showToast(msg, 'error');
+        }
+      } finally {
+        setProfileLoading(false);
+        setIsRefreshing(false);
+      }
+    },
+    [isLoggedIn]
+  );
 
   useFocusEffect(
     useCallback(() => {
       if (isLoggedIn) {
-        loadProfileData();
+        loadProfileData(false);
       }
     }, [isLoggedIn, loadProfileData])
   );
 
   useEffect(() => {
     if (!isLoggedIn) {
+      hasLoadedOnceRef.current = false;
+      setProfileLoading(false);
+      setProfileLoadError(null);
       setMyMatches([]);
       setSavedMatches([]);
     }
   }, [isLoggedIn]);
 
   const handleLogin = async () => {
-    if (Platform.OS === 'web' || !GoogleSigninModule?.GoogleSignin) {
-      Alert.alert(
-        'Native Sign-In',
-        'Google Sign-In uses native Android/iOS Play Services. Open on a mobile device or simulator to sign in.'
+    if (Platform.OS === 'web') {
+      if (!ENV.GOOGLE.WEB_CLIENT_ID) {
+        showAlert(
+          'Google Sign-In Unavailable',
+          'Web Google OAuth requires GOOGLE_WEB_CLIENT_ID to be configured.'
+        );
+        return;
+      }
+      if (!webAuthRequest) {
+        showAlert(
+          'Google Sign-In Initializing',
+          'Google OAuth is preparing. Please try again in a moment.'
+        );
+        return;
+      }
+      try {
+        await promptWebGoogleAsync();
+      } catch (err) {
+        showAlert('Sign-In Failed', err?.message || 'Unable to open Google Sign-In.');
+      }
+      return;
+    }
+
+    if (!GoogleSigninModule?.GoogleSignin) {
+      showAlert(
+        'Native Sign-In Unavailable',
+        'Google Sign-In is not available in this build. Please use a development or store build.'
       );
       return;
     }
@@ -139,7 +273,14 @@ const ProfileScreen = () => {
       const userInfo = await GoogleSignin.signIn();
       const idToken = userInfo?.data?.idToken || userInfo?.idToken;
       if (idToken) {
-        authService.handleGoogleLogin(idToken);
+        const res = await authService.handleGoogleLogin(idToken);
+        if (!res?.success) {
+          showAlert('Sign-In Failed', res?.message || 'Unable to sign in with Google');
+        } else {
+          showToast('Signed in with Google', 'success');
+        }
+      } else {
+        showAlert('Sign-In Failed', 'Google did not return an ID token.');
       }
     } catch (err) {
       if (err.code === statusCodes?.SIGN_IN_CANCELLED) {
@@ -148,26 +289,106 @@ const ProfileScreen = () => {
         console.log('[GoogleAuth] In progress');
       } else {
         console.error('[GoogleAuth] Error:', err);
-        Alert.alert('Sign-In Failed', err?.message || 'Unable to sign in with Google');
+        showAlert('Sign-In Failed', err?.message || 'Unable to sign in with Google');
       }
+    }
+  };
+
+  const handleAppleLogin = async () => {
+    try {
+      const credential = await AppleAuthentication.signInAsync({
+        requestedScopes: [
+          AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
+          AppleAuthentication.AppleAuthenticationScope.EMAIL,
+        ],
+      });
+      if (credential?.identityToken) {
+        showAlert(
+          'Apple Sign-In Pending Backend',
+          'Apple authentication succeeded on device, but the backend Apple Sign-In endpoint is not enabled yet. Please sign in with Google for now.'
+        );
+      } else {
+        showAlert('Apple Sign-In Failed', 'Apple did not return an identity token.');
+      }
+    } catch (err) {
+      if (err?.code === 'ERR_REQUEST_CANCELED') {
+        return;
+      }
+      showAlert('Apple Sign-In Unavailable', err?.message || 'Unable to complete Sign in with Apple.');
     }
   };
 
   const handleShareProfile = async () => {
     triggerLightHaptic();
-    const stats = playerProfile?.stats || {};
+    const statsData = playerProfile?.stats || {};
     const name = playerProfile?.displayName || user?.name || 'Cricketer';
+    const userHandle = toHandle(name);
+    const profileUrl =
+      Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin && user?._id
+        ? `${window.location.origin}/user/${user._id}`
+        : user?._id
+          ? `https://cricket.app/user/${user._id}`
+          : '';
+    const shareMessage = `${name} (@${userHandle}) on Cricket — ${statsData.matchesPlayed || 0} Matches, ${statsData.totalRuns || 0} Runs, ${statsData.totalWickets || 0} Wickets.${profileUrl ? ` ${profileUrl}` : ''}`;
+
+    if (Platform.OS === 'web') {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          await navigator.share({
+            title: `${name} (@${userHandle})`,
+            text: shareMessage,
+            url: profileUrl || undefined,
+          });
+          return;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(profileUrl || shareMessage);
+          showToast('Profile link copied', 'success');
+          return;
+        }
+      } catch (err) {
+        console.warn('[Profile] Clipboard copy failed:', err?.message);
+      }
+
+      showAlert('Share Profile', profileUrl || shareMessage);
+      return;
+    }
+
     try {
       await Share.share({
-        message: `${name} (@${toHandle(name)}) on Cricket — ${stats.matchesPlayed || 0} Matches, ${stats.totalRuns || 0} Runs, ${stats.totalWickets || 0} Wickets.`,
+        message: shareMessage,
+        url: profileUrl || undefined,
       });
-    } catch (e) {}
+    } catch (err) {
+      showToast('Could not open share sheet', 'error');
+    }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     setMenuVisible(false);
-    authService.logout();
+    const confirmed = await showConfirm({
+      title: 'Log out?',
+      message: 'You can sign back in anytime with your Google account.',
+      confirmText: 'Log out',
+      cancelText: 'Cancel',
+      destructive: true,
+    });
+    if (!confirmed) return;
+    await authService.logout();
+    showToast('Logged out', 'info');
   };
+
+  const navigateFromMenu = (screenName) => {
+    setMenuVisible(false);
+    navigation.navigate(screenName);
+  };
+
+  const isModeratorOrAdmin = user?.role === 'admin' || user?.role === 'moderator';
 
   const handle = toHandle(playerProfile?.displayName || user?.name || 'cricketer');
   const stats = playerProfile?.stats || {};
@@ -217,16 +438,15 @@ const ProfileScreen = () => {
 
   const initials = (n) => (n || '?').trim().substring(0, 3).toUpperCase();
 
-  const renderGridMatches = (list, emptyTitle, emptySub) => {
+  const renderGridMatches = (list, emptyTitle, emptySub, emptyIcon = 'camera-outline') => {
     if (list.length === 0) {
       return (
-        <View style={styles.emptyGridBox}>
-          <View style={styles.emptyIconCircle}>
-            <Ionicons name="camera-outline" size={30} color={colors.textPrimary} />
-          </View>
-          <Text style={styles.emptyGridTitle}>{emptyTitle}</Text>
-          <Text style={styles.emptyGridSub}>{emptySub}</Text>
-        </View>
+        <EmptyState
+          icon={emptyIcon}
+          title={emptyTitle}
+          message={emptySub}
+          style={styles.emptyGridState}
+        />
       );
     }
 
@@ -242,9 +462,11 @@ const ProfileScreen = () => {
           return (
             <TouchableOpacity
               key={item.matchId || item._id || idx}
-              style={styles.gridTile}
+              style={[styles.gridTile, { width: tileWidth, height: tileHeight }]}
               activeOpacity={0.82}
               onPress={() => navigation.navigate(SCREENS.LIVE_MATCH, { matchId: item.matchId })}
+              accessibilityRole="button"
+              accessibilityLabel={`${teamA} versus ${teamB} scorecard`}
             >
               <View style={styles.tileTop}>
                 {isLive ? (
@@ -277,43 +499,79 @@ const ProfileScreen = () => {
     return (
       <View style={styles.screen}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
-        <Header
-          title="Profile"
-          alignLeft
-          rightComponent={
-            <TouchableOpacity onPress={toggleTheme} style={styles.headerIconBtn}>
-              <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={22} color={colors.textPrimary} />
+        <ResponsiveShell maxWidth={935}>
+          <Header
+            title="Profile"
+            alignLeft
+            rightComponent={
+              <View style={styles.headerRight}>
+                <TouchableOpacity
+                  onPress={toggleTheme}
+                  style={styles.headerIconBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Toggle theme"
+                >
+                  <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={22} color={colors.textPrimary} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    triggerLightHaptic();
+                    navigation.navigate(SCREENS.SETTINGS);
+                  }}
+                  style={styles.headerIconBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Settings"
+                >
+                  <Ionicons name="settings-outline" size={22} color={colors.textPrimary} />
+                </TouchableOpacity>
+              </View>
+            }
+          />
+
+          <View style={styles.guestWrap}>
+            <View style={styles.guestLogoCircle}>
+              <MaterialCommunityIcons name="cricket" size={44} color={colors.textPrimary} />
+            </View>
+            <Text style={styles.guestTitle}>Cricket Profile</Text>
+            <Text style={styles.guestSub}>
+              Sign in with Google to track your matches, runs, wickets, saved scorecards, and followers.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.googleCta}
+              onPress={handleLogin}
+              disabled={isLoading}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Continue with Google"
+            >
+              {isLoading ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <>
+                  <Ionicons name="logo-google" size={18} color="#FFFFFF" />
+                  <Text style={styles.googleCtaText}>Continue with Google</Text>
+                </>
+              )}
             </TouchableOpacity>
-          }
-        />
 
-        <View style={styles.guestWrap}>
-          <View style={styles.guestLogoCircle}>
-            <MaterialCommunityIcons name="cricket" size={44} color={colors.textPrimary} />
-          </View>
-          <Text style={styles.guestTitle}>Cricket Profile</Text>
-          <Text style={styles.guestSub}>
-            Sign in with Google to track your matches, runs, wickets, saved scorecards, and followers.
-          </Text>
-
-          <TouchableOpacity
-            style={styles.googleCta}
-            onPress={handleLogin}
-            disabled={isLoading}
-            activeOpacity={0.85}
-          >
-            {isLoading ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : (
-              <>
-                <Ionicons name="logo-google" size={18} color="#FFFFFF" />
-                <Text style={styles.googleCtaText}>Continue with Google</Text>
-              </>
+            {Platform.OS === 'ios' && appleAuthAvailable && (
+              <AppleAuthentication.AppleAuthenticationButton
+                buttonType={AppleAuthentication.AppleAuthenticationButtonType.CONTINUE}
+                buttonStyle={
+                  isDark
+                    ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
+                    : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
+                }
+                cornerRadius={8}
+                style={styles.appleBtn}
+                onPress={handleAppleLogin}
+              />
             )}
-          </TouchableOpacity>
 
-          {error ? <Text style={styles.errorText}>{error}</Text> : null}
-        </View>
+            {error ? <Text style={styles.errorText}>{error}</Text> : null}
+          </View>
+        </ResponsiveShell>
       </View>
     );
   }
@@ -322,236 +580,310 @@ const ProfileScreen = () => {
     <View style={styles.screen}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
 
-      {/* Instagram Profile Top Bar */}
-      <Header
-        title={handle}
-        alignLeft
-        showHairline={false}
-        titleStyle={styles.topUsername}
-        rightComponent={
-          <View style={styles.headerRight}>
-            <TouchableOpacity
-              style={styles.headerIconBtn}
-              onPress={() => {
-                triggerLightHaptic();
-                navigation.navigate(SCREENS.CREATE);
-              }}
-              accessibilityLabel="Create match"
-            >
-              <MaterialCommunityIcons name="plus-box-outline" size={24} color={colors.textPrimary} />
-            </TouchableOpacity>
+      <ResponsiveShell maxWidth={935}>
+        {/* Instagram Profile Top Bar */}
+        <Header
+          title={handle}
+          alignLeft
+          showHairline={false}
+          titleStyle={styles.topUsername}
+          rightComponent={
+            <View style={styles.headerRight}>
+              <TouchableOpacity
+                style={styles.headerIconBtn}
+                onPress={() => {
+                  triggerLightHaptic();
+                  navigation.navigate(SCREENS.CREATE);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Create match"
+              >
+                <MaterialCommunityIcons name="plus-box-outline" size={24} color={colors.textPrimary} />
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.headerIconBtn}
-              onPress={() => {
-                triggerLightHaptic();
-                toggleTheme();
-              }}
-              accessibilityLabel="Toggle theme"
-            >
-              <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={22} color={colors.textPrimary} />
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.headerIconBtn}
+                onPress={() => {
+                  triggerLightHaptic();
+                  toggleTheme();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Toggle theme"
+              >
+                <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={22} color={colors.textPrimary} />
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.headerIconBtn}
-              onPress={() => {
-                triggerLightHaptic();
-                setMenuVisible(true);
-              }}
-              accessibilityLabel="Profile menu"
-            >
-              <Ionicons name="menu-outline" size={26} color={colors.textPrimary} />
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.headerIconBtn}
+                onPress={() => {
+                  triggerLightHaptic();
+                  navigation.navigate(SCREENS.SETTINGS);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Settings"
+              >
+                <Ionicons name="settings-outline" size={22} color={colors.textPrimary} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.headerIconBtn}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setMenuVisible(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Profile menu"
+              >
+                <Ionicons name="menu-outline" size={26} color={colors.textPrimary} />
+              </TouchableOpacity>
+            </View>
+          }
+        />
+
+        {isLoading || (profileLoading && !hasLoadedOnceRef.current) ? (
+          <ScrollView showsVerticalScrollIndicator={false}>
+            <ProfileSkeleton />
+          </ScrollView>
+        ) : profileLoadError ? (
+          <View style={styles.errorStateWrap}>
+            <ErrorState
+              title="Could not load profile"
+              message={profileLoadError}
+              onRetry={() => loadProfileData(false)}
+            />
           </View>
-        }
-      />
-
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={loadProfileData}
-            tintColor={colors.textSecondary}
-          />
-        }
-      >
-        {/* Profile Header Row: Avatar Left + 3 Stat Columns Right */}
-        <View style={styles.profileHeaderRow}>
-          <Avatar uri={user?.avatar} name={playerProfile?.displayName || user?.name} size={84} showRing={hasLiveMatch} />
-
-          <View style={styles.statsColumns}>
-            <TouchableOpacity style={styles.statCol} onPress={() => setSubTab('grid')}>
-              <Text style={styles.statCount}>{formatCompactCount(stats.matchesPlayed || myMatches.length || 0)}</Text>
-              <Text style={styles.statLabel}>Matches</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.statCol} onPress={() => setSubTab('stats')}>
-              <Text style={styles.statCount}>{formatCompactCount(stats.totalRuns || 0)}</Text>
-              <Text style={styles.statLabel}>Runs</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.statCol} onPress={() => setSubTab('stats')}>
-              <Text style={styles.statCount}>{formatCompactCount(stats.totalWickets || 0)}</Text>
-              <Text style={styles.statLabel}>Wickets</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Bio Block */}
-        <View style={styles.bioBlock}>
-          <Text style={styles.displayName}>{playerProfile?.displayName || user?.name}</Text>
-          <Text style={styles.roleCategory}>{roleLabel}</Text>
-          {playerProfile?.bio ? (
-            <Text style={styles.bioText}>{playerProfile.bio}</Text>
-          ) : (
-            <Text style={styles.bioPlaceholder}>Tap Edit profile to add your cricket bio</Text>
-          )}
-
-          <View style={styles.followInlineRow}>
-            <TouchableOpacity onPress={() => setFollowModal({ visible: true, mode: 'followers' })}>
-              <Text style={styles.followInlineText}>
-                <Text style={styles.followInlineBold}>{followersCount}</Text> followers
-              </Text>
-            </TouchableOpacity>
-            <Text style={styles.followDot}>•</Text>
-            <TouchableOpacity onPress={() => setFollowModal({ visible: true, mode: 'following' })}>
-              <Text style={styles.followInlineText}>
-                <Text style={styles.followInlineBold}>{followingCount}</Text> following
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Dual Grey Pill Buttons: Edit Profile + Share Profile */}
-        <View style={styles.actionButtonsRow}>
-          <TouchableOpacity
-            style={styles.pillBtn}
-            onPress={() => {
-              triggerLightHaptic();
-              setEditModalVisible(true);
-            }}
-            activeOpacity={0.75}
+        ) : (
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={isRefreshing}
+                onRefresh={() => loadProfileData(true)}
+                tintColor={colors.textSecondary}
+              />
+            }
           >
-            <Text style={styles.pillBtnText}>Edit profile</Text>
-          </TouchableOpacity>
+            {/* Profile Header Row: Avatar Left + 3 Stat Columns Right */}
+            <View style={styles.profileHeaderRow}>
+              <Avatar uri={user?.avatar} name={playerProfile?.displayName || user?.name} size={84} showRing={hasLiveMatch} />
 
-          <TouchableOpacity style={styles.pillBtn} onPress={handleShareProfile} activeOpacity={0.75}>
-            <Text style={styles.pillBtnText}>Share profile</Text>
-          </TouchableOpacity>
-        </View>
+              <View style={styles.statsColumns}>
+                <TouchableOpacity
+                  style={styles.statCol}
+                  onPress={() => setSubTab('grid')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Matches played"
+                >
+                  <Text style={styles.statCount}>{formatCompactCount(stats.matchesPlayed || myMatches.length || 0)}</Text>
+                  <Text style={styles.statLabel}>Matches</Text>
+                </TouchableOpacity>
 
-        {/* Highlights Circles */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.highlightsRow}
-        >
-          {highlights.map((h) => (
-            <TouchableOpacity
-              key={h.id}
-              style={styles.highlightItem}
-              onPress={() => Alert.alert(h.title, h.detail)}
-              activeOpacity={0.75}
-            >
-              <View style={styles.highlightCircleOuter}>
-                <View style={styles.highlightCircleInner}>
-                  <Ionicons name={h.icon} size={24} color={colors.textPrimary} />
-                </View>
+                <TouchableOpacity
+                  style={styles.statCol}
+                  onPress={() => setSubTab('stats')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Career runs"
+                >
+                  <Text style={styles.statCount}>{formatCompactCount(stats.totalRuns || 0)}</Text>
+                  <Text style={styles.statLabel}>Runs</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.statCol}
+                  onPress={() => setSubTab('stats')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Career wickets"
+                >
+                  <Text style={styles.statCount}>{formatCompactCount(stats.totalWickets || 0)}</Text>
+                  <Text style={styles.statLabel}>Wickets</Text>
+                </TouchableOpacity>
               </View>
-              <Text style={styles.highlightLabel} numberOfLines={1}>
-                {h.title}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+            </View>
 
-        {/* Icon Sub-Tabs: Grid | Stats | Saved */}
-        <View style={styles.subTabsRow}>
-          <TouchableOpacity
-            style={[styles.subTab, subTab === 'grid' && styles.subTabActive]}
-            onPress={() => setSubTab('grid')}
-          >
-            <Ionicons
-              name={subTab === 'grid' ? 'grid' : 'grid-outline'}
-              size={22}
-              color={subTab === 'grid' ? colors.textPrimary : colors.textSecondary}
-            />
-          </TouchableOpacity>
+            {/* Bio Block */}
+            <View style={styles.bioBlock}>
+              <Text style={styles.displayName}>{playerProfile?.displayName || user?.name}</Text>
+              <Text style={styles.roleCategory}>{roleLabel}</Text>
+              {playerProfile?.bio ? (
+                <Text style={styles.bioText}>{playerProfile.bio}</Text>
+              ) : (
+                <Text style={styles.bioPlaceholder}>Tap Edit profile to add your cricket bio</Text>
+              )}
 
-          <TouchableOpacity
-            style={[styles.subTab, subTab === 'stats' && styles.subTabActive]}
-            onPress={() => setSubTab('stats')}
-          >
-            <Ionicons
-              name={subTab === 'stats' ? 'stats-chart' : 'stats-chart-outline'}
-              size={22}
-              color={subTab === 'stats' ? colors.textPrimary : colors.textSecondary}
-            />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.subTab, subTab === 'saved' && styles.subTabActive]}
-            onPress={() => setSubTab('saved')}
-          >
-            <Ionicons
-              name={subTab === 'saved' ? 'bookmark' : 'bookmark-outline'}
-              size={22}
-              color={subTab === 'saved' ? colors.textPrimary : colors.textSecondary}
-            />
-          </TouchableOpacity>
-        </View>
-
-        {/* Sub-Tab Content */}
-        {subTab === 'grid' &&
-          renderGridMatches(
-            myMatches,
-            'No matches yet',
-            'Matches you create, play in, or score will appear in this grid.'
-          )}
-
-        {subTab === 'saved' &&
-          renderGridMatches(
-            savedMatches,
-            'No saved matches',
-            'Bookmark matches from your Home feed or Live center to revisit them here.'
-          )}
-
-        {subTab === 'stats' && (
-          <View style={styles.statsTabContent}>
-            {[
-              { label: 'Matches Played', value: stats.matchesPlayed || 0, icon: 'trophy-outline' },
-              { label: 'Total Career Runs', value: stats.totalRuns || 0, icon: 'flash-outline' },
-              { label: 'Total Career Wickets', value: stats.totalWickets || 0, icon: 'baseball-outline' },
-              { label: 'Matches Hosted', value: stats.matchesCreated || 0, icon: 'add-circle-outline' },
-              { label: 'Matches Scored', value: stats.matchesScored || 0, icon: 'create-outline' },
-            ].map((row) => (
-              <View key={row.label} style={styles.statDetailRow}>
-                <View style={styles.statDetailLeft}>
-                  <Ionicons name={row.icon} size={20} color={colors.textSecondary} />
-                  <Text style={styles.statDetailLabel}>{row.label}</Text>
-                </View>
-                <Text style={styles.statDetailValue}>{row.value}</Text>
+              <View style={styles.followInlineRow}>
+                <TouchableOpacity
+                  onPress={() => setFollowModal({ visible: true, mode: 'followers' })}
+                  accessibilityRole="button"
+                  accessibilityLabel="View followers"
+                >
+                  <Text style={styles.followInlineText}>
+                    <Text style={styles.followInlineBold}>{followersCount}</Text> followers
+                  </Text>
+                </TouchableOpacity>
+                <Text style={styles.followDot}>•</Text>
+                <TouchableOpacity
+                  onPress={() => setFollowModal({ visible: true, mode: 'following' })}
+                  accessibilityRole="button"
+                  accessibilityLabel="View following"
+                >
+                  <Text style={styles.followInlineText}>
+                    <Text style={styles.followInlineBold}>{followingCount}</Text> following
+                  </Text>
+                </TouchableOpacity>
               </View>
-            ))}
+            </View>
 
-            {achievements.length > 0 && (
-              <View style={styles.achievementsSection}>
-                <Text style={styles.achievementsHeading}>Earned Badges</Text>
-                {achievements.map((a, idx) => (
-                  <View key={a._id || idx} style={styles.achievementRow}>
-                    <Ionicons name="ribbon" size={20} color={colors.primary} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.achievementTitle}>{a.title}</Text>
-                      <Text style={styles.achievementDesc}>{a.description}</Text>
+            {/* Dual Grey Pill Buttons: Edit Profile + Share Profile */}
+            <View style={styles.actionButtonsRow}>
+              <TouchableOpacity
+                style={styles.pillBtn}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setEditModalVisible(true);
+                }}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel="Edit profile"
+              >
+                <Text style={styles.pillBtnText}>Edit profile</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.pillBtn}
+                onPress={handleShareProfile}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel="Share profile"
+              >
+                <Text style={styles.pillBtnText}>Share profile</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Highlights Circles */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.highlightsRow}
+            >
+              {highlights.map((h) => (
+                <TouchableOpacity
+                  key={h.id}
+                  style={styles.highlightItem}
+                  onPress={() => showAlert(h.title, h.detail)}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel={h.title}
+                >
+                  <View style={styles.highlightCircleOuter}>
+                    <View style={styles.highlightCircleInner}>
+                      <Ionicons name={h.icon} size={24} color={colors.textPrimary} />
                     </View>
                   </View>
+                  <Text style={styles.highlightLabel} numberOfLines={1}>
+                    {h.title}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            {/* Icon Sub-Tabs: Grid | Stats | Saved */}
+            <View style={styles.subTabsRow}>
+              <TouchableOpacity
+                style={[styles.subTab, subTab === 'grid' && styles.subTabActive]}
+                onPress={() => setSubTab('grid')}
+                accessibilityRole="tab"
+                accessibilityLabel="Matches grid"
+                accessibilityState={{ selected: subTab === 'grid' }}
+              >
+                <Ionicons
+                  name={subTab === 'grid' ? 'grid' : 'grid-outline'}
+                  size={22}
+                  color={subTab === 'grid' ? colors.textPrimary : colors.textSecondary}
+                />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.subTab, subTab === 'stats' && styles.subTabActive]}
+                onPress={() => setSubTab('stats')}
+                accessibilityRole="tab"
+                accessibilityLabel="Career statistics"
+                accessibilityState={{ selected: subTab === 'stats' }}
+              >
+                <Ionicons
+                  name={subTab === 'stats' ? 'stats-chart' : 'stats-chart-outline'}
+                  size={22}
+                  color={subTab === 'stats' ? colors.textPrimary : colors.textSecondary}
+                />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.subTab, subTab === 'saved' && styles.subTabActive]}
+                onPress={() => setSubTab('saved')}
+                accessibilityRole="tab"
+                accessibilityLabel="Saved matches"
+                accessibilityState={{ selected: subTab === 'saved' }}
+              >
+                <Ionicons
+                  name={subTab === 'saved' ? 'bookmark' : 'bookmark-outline'}
+                  size={22}
+                  color={subTab === 'saved' ? colors.textPrimary : colors.textSecondary}
+                />
+              </TouchableOpacity>
+            </View>
+
+            {/* Sub-Tab Content */}
+            {subTab === 'grid' &&
+              renderGridMatches(
+                myMatches,
+                'No matches yet',
+                'Matches you create, play in, or score will appear in this grid.'
+              )}
+
+            {subTab === 'saved' &&
+              renderGridMatches(
+                savedMatches,
+                'No saved matches',
+                'Bookmark matches from your Home feed or Live center to revisit them here.',
+                'bookmark-outline'
+              )}
+
+            {subTab === 'stats' && (
+              <View style={styles.statsTabContent}>
+                {[
+                  { label: 'Matches Played', value: stats.matchesPlayed || 0, icon: 'trophy-outline' },
+                  { label: 'Total Career Runs', value: stats.totalRuns || 0, icon: 'flash-outline' },
+                  { label: 'Total Career Wickets', value: stats.totalWickets || 0, icon: 'baseball-outline' },
+                  { label: 'Matches Hosted', value: stats.matchesCreated || 0, icon: 'add-circle-outline' },
+                  { label: 'Matches Scored', value: stats.matchesScored || 0, icon: 'create-outline' },
+                ].map((row) => (
+                  <View key={row.label} style={styles.statDetailRow}>
+                    <View style={styles.statDetailLeft}>
+                      <Ionicons name={row.icon} size={20} color={colors.textSecondary} />
+                      <Text style={styles.statDetailLabel}>{row.label}</Text>
+                    </View>
+                    <Text style={styles.statDetailValue}>{row.value}</Text>
+                  </View>
                 ))}
+
+                {achievements.length > 0 && (
+                  <View style={styles.achievementsSection}>
+                    <Text style={styles.achievementsHeading}>Earned Badges</Text>
+                    {achievements.map((a, idx) => (
+                      <View key={a._id || idx} style={styles.achievementRow}>
+                        <Ionicons name="ribbon" size={20} color={colors.primary} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.achievementTitle}>{a.title}</Text>
+                          <Text style={styles.achievementDesc}>{a.description}</Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                )}
               </View>
             )}
-          </View>
+          </ScrollView>
         )}
-      </ScrollView>
+      </ResponsiveShell>
 
       {/* Edit Profile Modal */}
       <EditProfileModal
@@ -580,64 +912,138 @@ const ProfileScreen = () => {
         animationType="slide"
         transparent
         onRequestClose={() => setMenuVisible(false)}
+        statusBarTranslucent
       >
         <View style={[styles.menuOverlay, { backgroundColor: colors.overlay }]}>
-          <TouchableOpacity style={{ flex: 1 }} activeOpacity={1} onPress={() => setMenuVisible(false)} />
-          <View style={styles.menuSheet}>
+          <TouchableOpacity
+            style={{ flex: 1 }}
+            activeOpacity={1}
+            onPress={() => setMenuVisible(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close menu"
+          />
+          <View style={styles.menuSheet} accessibilityViewIsModal>
             <View style={styles.grabberRow}>
               <View style={styles.grabber} />
             </View>
 
-            <TouchableOpacity
-              style={styles.menuRow}
-              onPress={() => {
-                setMenuVisible(false);
-                toggleTheme();
-              }}
-            >
-              <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={22} color={colors.textPrimary} />
-              <Text style={styles.menuText}>Switch to {isDark ? 'Light' : 'OLED Dark'} mode</Text>
-            </TouchableOpacity>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => navigateFromMenu(SCREENS.SETTINGS)}
+                accessibilityRole="button"
+                accessibilityLabel="Settings"
+              >
+                <Ionicons name="settings-outline" size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Settings</Text>
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.menuRow}
-              onPress={() => {
-                setMenuVisible(false);
-                setEditModalVisible(true);
-              }}
-            >
-              <Ionicons name="person-outline" size={22} color={colors.textPrimary} />
-              <Text style={styles.menuText}>Edit profile & bio</Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => navigateFromMenu(SCREENS.PRIVACY_SECURITY)}
+                accessibilityRole="button"
+                accessibilityLabel="Privacy and Security"
+              >
+                <Ionicons name="lock-closed-outline" size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Privacy & Security</Text>
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.menuRow}
-              onPress={() => {
-                setMenuVisible(false);
-                setSubTab('saved');
-              }}
-            >
-              <Ionicons name="bookmark-outline" size={22} color={colors.textPrimary} />
-              <Text style={styles.menuText}>Saved matches</Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => navigateFromMenu(SCREENS.HELP_SUPPORT)}
+                accessibilityRole="button"
+                accessibilityLabel="Help and Support"
+              >
+                <Ionicons name="help-circle-outline" size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Help & Support</Text>
+              </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.menuRow}
-              onPress={() => {
-                setMenuVisible(false);
-                loadProfileData();
-              }}
-            >
-              <Ionicons name="refresh-outline" size={22} color={colors.textPrimary} />
-              <Text style={styles.menuText}>Refresh career stats</Text>
-            </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => navigateFromMenu(SCREENS.ONBOARDING)}
+                accessibilityRole="button"
+                accessibilityLabel="Replay Onboarding"
+              >
+                <Ionicons name="compass-outline" size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Replay Onboarding</Text>
+              </TouchableOpacity>
 
-            <TouchableOpacity style={styles.menuRow} onPress={handleLogout}>
-              <Ionicons name="log-out-outline" size={22} color={colors.danger} />
-              <Text style={[styles.menuText, { color: colors.danger }]}>Log out</Text>
-            </TouchableOpacity>
+              {isModeratorOrAdmin && (
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => navigateFromMenu(SCREENS.ADMIN_MODERATION)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Moderation Queue"
+                >
+                  <Ionicons name="shield-checkmark-outline" size={22} color={colors.primary} />
+                  <Text style={styles.menuText}>Moderation Queue</Text>
+                </TouchableOpacity>
+              )}
 
-            <Text style={styles.versionNote}>Cricket v{ENV.APP_VERSION}</Text>
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => {
+                  setMenuVisible(false);
+                  toggleTheme();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Toggle theme"
+              >
+                <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Switch to {isDark ? 'Light' : 'OLED Dark'} mode</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => {
+                  setMenuVisible(false);
+                  setEditModalVisible(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Edit profile and bio"
+              >
+                <Ionicons name="person-outline" size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Edit profile & bio</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => {
+                  setMenuVisible(false);
+                  setSubTab('saved');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Saved matches"
+              >
+                <Ionicons name="bookmark-outline" size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Saved matches</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => {
+                  setMenuVisible(false);
+                  loadProfileData(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Refresh career stats"
+              >
+                <Ionicons name="refresh-outline" size={22} color={colors.textPrimary} />
+                <Text style={styles.menuText}>Refresh career stats</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={handleLogout}
+                accessibilityRole="button"
+                accessibilityLabel="Log out"
+              >
+                <Ionicons name="log-out-outline" size={22} color={colors.danger} />
+                <Text style={[styles.menuText, { color: colors.danger }]}>Log out</Text>
+              </TouchableOpacity>
+
+              <Text style={styles.versionNote}>Cricket v{ENV.APP_VERSION}</Text>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -658,13 +1064,22 @@ function createStyles(colors, insets) {
     headerRight: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: 6,
     },
     headerIconBtn: {
-      width: 34,
-      height: 34,
+      width: 32,
+      height: 32,
       alignItems: 'center',
       justifyContent: 'center',
+    },
+    errorStateWrap: {
+      flex: 1,
+      justifyContent: 'center',
+    },
+    appleBtn: {
+      width: '100%',
+      maxWidth: 320,
+      height: 44,
     },
     guestWrap: {
       flex: 1,
@@ -861,11 +1276,12 @@ function createStyles(colors, insets) {
       paddingBottom: 24,
     },
     gridTile: {
-      width: TILE_WIDTH,
-      height: TILE_HEIGHT,
       backgroundColor: colors.surfaceElevated,
       padding: 8,
       justifyContent: 'space-between',
+    },
+    emptyGridState: {
+      paddingVertical: 48,
     },
     tileTop: {
       flexDirection: 'row',
@@ -986,6 +1402,10 @@ function createStyles(colors, insets) {
       justifyContent: 'flex-end',
     },
     menuSheet: {
+      width: '100%',
+      maxWidth: 620,
+      alignSelf: 'center',
+      maxHeight: '82%',
       backgroundColor: colors.sheetBg,
       borderTopLeftRadius: 16,
       borderTopRightRadius: 16,

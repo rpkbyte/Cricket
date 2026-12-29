@@ -22,7 +22,7 @@ function Header({
   style,
   titleStyle,
 }) {
-  const { colors, insets: _ignored } = { colors: useTheme().colors };
+  const { colors } = useTheme();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const styles = React.useMemo(
@@ -49,6 +49,8 @@ function Header({
                 onPress={handleBack}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 activeOpacity={0.6}
+                accessibilityRole="button"
+                accessibilityLabel="Go back"
               >
                 <Ionicons name="chevron-back" size={26} color={colors.textPrimary} />
               </TouchableOpacity>
@@ -74,6 +76,8 @@ function Header({
                   onPress={handleBack}
                   hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                   activeOpacity={0.6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Go back"
                 >
                   <Ionicons name="chevron-back" size={26} color={colors.textPrimary} />
                 </TouchableOpacity>

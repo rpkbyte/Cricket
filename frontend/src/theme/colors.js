@@ -24,8 +24,8 @@ const tokens = {
   lightChip: '#EFEFEF',
   lightBorder: '#DBDBDB',
   lightTextPrimary: '#000000',
-  lightTextSecondary: '#737373',
-  lightTextTertiary: '#8E8E8E',
+  lightTextSecondary: '#666666',
+  lightTextTertiary: '#6B6B6B',
   lightTextDisabled: '#A8A8A8',
 
   // OLED Dark Mode Neutrals
@@ -34,8 +34,8 @@ const tokens = {
   darkChip: '#262626',
   darkBorder: '#262626',
   darkTextPrimary: '#FFFFFF',
-  darkTextSecondary: '#A8A8A8',
-  darkTextTertiary: '#737373',
+  darkTextSecondary: '#B3B3B3',
+  darkTextTertiary: '#9A9A9A',
   darkTextDisabled: '#555555',
 
   white: '#FFFFFF',
@@ -51,11 +51,6 @@ export const lightColors = {
   card: tokens.lightBg,
   sheetBg: tokens.lightBg,
 
-  // Legacy surface keys mapped cleanly to flat surfaces (zero glass/blur)
-  glassBg: tokens.lightBg,
-  glassBorder: tokens.lightBorder,
-  neonGlow: 'transparent',
-
   // Story Gradient
   storyRing: tokens.storyRing,
   gradientStart: tokens.storyRing[0],
@@ -67,6 +62,8 @@ export const lightColors = {
   primaryLight: tokens.igBlueLight,
   primaryDark: tokens.igBlueDark,
   primaryContainer: '#E7F3FF',
+  primaryContainerText: '#0056B3',
+  textLink: '#0064C8',
 
   accent: tokens.igBlue,
   accentLight: tokens.igBlueLight,
@@ -77,6 +74,8 @@ export const lightColors = {
   like: tokens.igRed,
   danger: tokens.igRed,
   dangerLight: tokens.igRedLight,
+  dangerText: '#C81E2E',
+  badgeDangerBg: '#C81E2E',
   dangerContainer: 'rgba(237, 73, 86, 0.08)',
   success: tokens.igGreen,
   warning: '#D97706',
@@ -134,11 +133,6 @@ export const darkColors = {
   card: tokens.darkBg,
   sheetBg: tokens.darkElevated,
 
-  // Legacy surface keys mapped cleanly to flat surfaces
-  glassBg: tokens.darkElevated,
-  glassBorder: tokens.darkBorder,
-  neonGlow: 'transparent',
-
   // Story Gradient
   storyRing: tokens.storyRing,
   gradientStart: tokens.storyRing[0],
@@ -150,6 +144,8 @@ export const darkColors = {
   primaryLight: tokens.igBlueLight,
   primaryDark: tokens.igBlueDark,
   primaryContainer: 'rgba(0, 149, 246, 0.16)',
+  primaryContainerText: '#66C2FF',
+  textLink: '#4DB5FF',
 
   accent: tokens.igBlue,
   accentLight: tokens.igBlueLight,
@@ -160,6 +156,8 @@ export const darkColors = {
   like: tokens.igRed,
   danger: tokens.igRed,
   dangerLight: tokens.igRedLight,
+  dangerText: '#FF6B78',
+  badgeDangerBg: '#C81E2E',
   dangerContainer: 'rgba(237, 73, 86, 0.16)',
   success: tokens.igGreenDark,
   warning: tokens.igAmber,

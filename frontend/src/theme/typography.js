@@ -117,14 +117,17 @@ export const textStyles = {
     fontWeight: fontWeights.bold,
     lineHeight: Math.round(fontSizes['4xl'] * lineHeights.tight),
     letterSpacing: letterSpacing.tighter,
+    fontVariant: ['tabular-nums'],
   },
   scoreLarge: {
     fontSize: fontSizes['3xl'],
     fontWeight: fontWeights.bold,
     lineHeight: Math.round(fontSizes['3xl'] * lineHeights.tight),
+    fontVariant: ['tabular-nums'],
   },
   scoreMedium: {
     fontSize: fontSizes.xl,
     fontWeight: fontWeights.bold,
+    fontVariant: ['tabular-nums'],
   },
 };

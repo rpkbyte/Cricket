@@ -8,11 +8,15 @@ import {
   ScrollView,
   StyleSheet,
   ActivityIndicator,
-  Alert,
+  Platform,
 } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '~/hooks/useTheme';
 import Avatar from '~/components/Avatar';
+import { showToast } from '~/components/Toast';
+import { showAlert } from '~/utils/dialog';
+import { userApi } from '~/services/api';
 import authService from '~/services/authService';
 
 const ROLES = [
@@ -20,6 +24,8 @@ const ROLES = [
   { id: 'bowler', label: 'Bowler' },
   { id: 'allrounder', label: 'All-Rounder' },
 ];
+
+const SUPPORTED_MIME_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 
 /**
  * EditProfileModal — Instagram-style Edit Profile screen modal (Cancel | Edit profile | Done).
@@ -33,6 +39,8 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
   const [role, setRole] = useState('allrounder');
+  const [avatarPreview, setAvatarPreview] = useState(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -41,12 +49,100 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
       setDisplayName(playerProfile?.displayName || user?.name || '');
       setBio(playerProfile?.bio || '');
       setRole(playerProfile?.role || 'allrounder');
+      setAvatarPreview(user?.avatar || null);
     }
   }, [visible, user, playerProfile]);
 
+  const handlePickAvatar = async () => {
+    if (uploadingAvatar) return;
+
+    try {
+      // Request permission only on native platforms so Web keeps immediate click user-activation
+      if (Platform.OS !== 'web') {
+        const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!permission?.granted) {
+          showAlert(
+            'Permission required',
+            'Please allow photo library access in your device settings to change your profile photo.'
+          );
+          return;
+        }
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.5,
+        base64: true,
+      });
+
+      if (result?.canceled || !result?.assets?.length) {
+        return;
+      }
+
+      const asset = result.assets[0];
+      const mime = SUPPORTED_MIME_TYPES.includes(asset.mimeType)
+        ? asset.mimeType
+        : 'image/jpeg';
+      const dataUri = asset.base64
+        ? `data:${mime};base64,${asset.base64}`
+        : asset.uri;
+
+      if (!dataUri) {
+        showAlert('Upload failed', 'Could not read the selected image.');
+        return;
+      }
+
+      const previousAvatar = avatarPreview;
+      setAvatarPreview(dataUri);
+      setUploadingAvatar(true);
+
+      try {
+        await userApi.updateAvatar(dataUri);
+        await authService.refreshProfile();
+        showToast('Profile photo updated', 'success');
+      } catch (err) {
+        setAvatarPreview(previousAvatar);
+        showAlert('Upload failed', err?.message || 'Could not update profile photo.');
+      } finally {
+        setUploadingAvatar(false);
+      }
+    } catch (err) {
+      showAlert('Photo picker error', err?.message || 'Unable to open photo library.');
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (uploadingAvatar || !avatarPreview) return;
+
+    const previousAvatar = avatarPreview;
+    setAvatarPreview(null);
+    setUploadingAvatar(true);
+
+    try {
+      try {
+        await userApi.updateAvatar(null);
+      } catch (err) {
+        if (err?.status === 400 || err?.status === 404) {
+          await authService.updateProfile({ avatar: null });
+        } else {
+          throw err;
+        }
+      }
+      await authService.refreshProfile();
+      showToast('Profile photo removed', 'info');
+    } catch (err) {
+      setAvatarPreview(previousAvatar);
+      showAlert('Error', err?.message || 'Could not remove profile photo.');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!name.trim() || !displayName.trim()) {
-      Alert.alert('Validation', 'Name and display name cannot be empty.');
+      showAlert('Validation', 'Name and display name cannot be empty.');
       return;
     }
 
@@ -58,9 +154,10 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
         bio: bio.trim(),
         role,
       });
+      showToast('Profile updated', 'success');
       onClose?.();
     } catch (err) {
-      Alert.alert('Error', err?.message || 'Could not update profile');
+      showAlert('Error', err?.message || 'Could not update profile');
     } finally {
       setSaving(false);
     }
@@ -70,11 +167,19 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
         <View style={styles.header}>
-          <TouchableOpacity onPress={onClose} style={styles.headerSide}>
+          <TouchableOpacity
+            onPress={onClose}
+            style={styles.headerSide}
+            disabled={saving || uploadingAvatar}
+          >
             <Text style={styles.cancelText}>Cancel</Text>
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Edit profile</Text>
-          <TouchableOpacity onPress={handleSave} disabled={saving} style={[styles.headerSide, styles.headerRight]}>
+          <TouchableOpacity
+            onPress={handleSave}
+            disabled={saving || uploadingAvatar}
+            style={[styles.headerSide, styles.headerRight]}
+          >
             {saving ? (
               <ActivityIndicator size="small" color={colors.primary} />
             ) : (
@@ -85,7 +190,47 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
 
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <View style={styles.avatarBlock}>
-            <Avatar uri={user?.avatar} name={displayName || name} size={84} />
+            <TouchableOpacity
+              onPress={handlePickAvatar}
+              disabled={uploadingAvatar}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Change profile photo"
+            >
+              <View style={styles.avatarWrap}>
+                <Avatar uri={avatarPreview} name={displayName || name} size={84} />
+                {uploadingAvatar && (
+                  <View style={[styles.avatarSpinnerOverlay, { backgroundColor: colors.overlay }]}>
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  </View>
+                )}
+              </View>
+            </TouchableOpacity>
+
+            <View style={styles.avatarActionsRow}>
+              <TouchableOpacity
+                onPress={handlePickAvatar}
+                disabled={uploadingAvatar}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Change profile photo"
+              >
+                <Text style={styles.changePhotoLink}>
+                  {uploadingAvatar ? 'Updating photo...' : 'Change profile photo'}
+                </Text>
+              </TouchableOpacity>
+
+              {Boolean(avatarPreview) && !uploadingAvatar && (
+                <TouchableOpacity
+                  onPress={handleRemoveAvatar}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove profile photo"
+                >
+                  <Text style={styles.removePhotoLink}>Remove</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
 
           <View style={styles.fieldRow}>
@@ -96,6 +241,8 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
               onChangeText={setName}
               placeholder="Your name"
               placeholderTextColor={colors.textTertiary}
+              nativeID="edit-name"
+              accessibilityLabel="Name"
             />
           </View>
 
@@ -107,6 +254,8 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
               onChangeText={setDisplayName}
               placeholder="Cricket scoreboard name"
               placeholderTextColor={colors.textTertiary}
+              nativeID="edit-display-name"
+              accessibilityLabel="Display Name"
             />
           </View>
 
@@ -121,6 +270,8 @@ function EditProfileModal({ visible, user, playerProfile, onClose }) {
                 placeholderTextColor={colors.textTertiary}
                 multiline
                 maxLength={160}
+                nativeID="edit-bio"
+                accessibilityLabel="Bio"
               />
               <Text style={styles.charCount}>{bio.length}/160</Text>
             </View>
@@ -198,6 +349,34 @@ function createStyles(colors, insets) {
       paddingVertical: 24,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.hairline,
+    },
+    avatarWrap: {
+      position: 'relative',
+      width: 84,
+      height: 84,
+      borderRadius: 42,
+      overflow: 'hidden',
+    },
+    avatarSpinnerOverlay: {
+      ...StyleSheet.absoluteFillObject,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    avatarActionsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 16,
+      marginTop: 12,
+    },
+    changePhotoLink: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: colors.primary,
+    },
+    removePhotoLink: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: colors.danger,
     },
     fieldRow: {
       flexDirection: 'row',

@@ -18,6 +18,8 @@ const ScoringView = ({
   score,
   lastPressed,
   isLoading,
+  isCreator = false,
+  pendingRequestsCount = 0,
   onAddBall,
   onExtraPress,
   onWicketPress,
@@ -25,6 +27,7 @@ const ScoringView = ({
   onReplacePlayer,
   onTakeBreak,
   onStartSecondInnings,
+  onOpenScorersSheet,
   colors,
 }) => {
   const isWaiting = currentMatch?.status === 'waiting';
@@ -195,6 +198,29 @@ const ScoringView = ({
             </Text>
           </Text>
         </View>
+
+        {onOpenScorersSheet && (
+          <TouchableOpacity
+            style={[styles.scorersBar, { borderTopColor: colors.hairline }]}
+            onPress={onOpenScorersSheet}
+            activeOpacity={0.75}
+          >
+            <View style={styles.scorersBarLeft}>
+              <Ionicons name="people-outline" size={16} color={colors.textPrimary} />
+              <Text style={[styles.scorersBarText, { color: colors.textPrimary }]}>
+                {isCreator ? 'Manage Scorers & Requests' : 'Active Match Scorers'}
+              </Text>
+            </View>
+            <View style={styles.scorersBarRight}>
+              {pendingRequestsCount > 0 && (
+                <View style={[styles.reqBadge, { backgroundColor: colors.danger }]}>
+                  <Text style={styles.reqBadgeText}>{pendingRequestsCount} pending</Text>
+                </View>
+              )}
+              <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+            </View>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Quick Score Grid */}
@@ -217,6 +243,7 @@ const ScoringView = ({
               key={val}
               label={String(val)}
               score={val}
+              style={styles.scoreGridItem}
               onPress={() => onAddBall({ runs: val, extra: null, wicket: false })}
               disabled={isLoading}
             />
@@ -400,6 +427,38 @@ const styles = StyleSheet.create({
   rateItem: {
     fontSize: 13,
   },
+  scorersBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  scorersBarLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  scorersBarText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  scorersBarRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  reqBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  reqBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+  },
   sectionBlock: {
     paddingHorizontal: 16,
     paddingVertical: 16,
@@ -434,8 +493,11 @@ const styles = StyleSheet.create({
   scoreGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 12,
+  },
+  scoreGridItem: {
+    width: '31.5%',
   },
   specialGrid: {
     flexDirection: 'row',

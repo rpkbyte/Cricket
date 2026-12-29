@@ -8,6 +8,7 @@ const Performance = require('../models/Performance');
 const MatchLike = require('../models/MatchLike');
 const MatchBookmark = require('../models/MatchBookmark');
 const MatchComment = require('../models/MatchComment');
+const Notification = require('../modules/notification/notification.model');
 const matchService = require('../services/matchService');
 const socialService = require('../services/socialService');
 const notificationService = require('../modules/notification/notification.service');
@@ -185,6 +186,7 @@ const getMatchById = catchAsync(async (req, res) => {
   const match = await Match.findOne({ matchId })
     .populate('createdByUserId', 'name avatar')
     .populate('scorers', 'name avatar')
+    .populate('scorerRequests.userId', 'name avatar')
     .populate('teams.players.playerId');
 
   if (!match) {
@@ -330,6 +332,8 @@ const getPublicMatches = catchAsync(async (req, res) => {
 
   const matches = await Match.find({ isPublic: true })
     .populate('createdByUserId', 'name avatar')
+    .populate('scorers', 'name avatar')
+    .populate('scorerRequests.userId', 'name avatar')
     .sort('-createdAt')
     .skip(skip)
     .limit(limit);
@@ -469,6 +473,12 @@ const requestScorer = catchAsync(async (req, res) => {
 
   match.scorerRequests.push({ userId: req.user._id, status: 'pending' });
   await match.save();
+  await match.populate([
+    { path: 'createdByUserId', select: 'name avatar' },
+    { path: 'scorers', select: 'name avatar' },
+    { path: 'scorerRequests.userId', select: 'name avatar' },
+    { path: 'teams.players.playerId' },
+  ]);
 
   const enrichedMatch = matchService.enrichMatchWithNames(match);
   const io = req.app.get('io');
@@ -513,7 +523,12 @@ const scorerResponse = catchAsync(async (req, res) => {
   }
 
   const targetUserIdStr = userId.toString();
-  const requestIndex = match.scorerRequests.findIndex((r) => r.userId?.toString() === targetUserIdStr);
+  let requestIndex = match.scorerRequests.findIndex(
+    (r) => r.userId?.toString() === targetUserIdStr && r.status === 'pending'
+  );
+  if (requestIndex === -1) {
+    requestIndex = match.scorerRequests.findIndex((r) => r.userId?.toString() === targetUserIdStr);
+  }
   if (requestIndex === -1) return res.status(404).json(sendResponse(false, 'Request not found'));
 
   match.scorerRequests[requestIndex].status = status;
@@ -523,6 +538,25 @@ const scorerResponse = catchAsync(async (req, res) => {
     }
   }
   await match.save();
+
+  // Keep any matching pending scorer_request notification in sync
+  await Notification.updateMany(
+    {
+      userId: req.user._id,
+      type: 'scorer_request',
+      matchId: match._id,
+      status: 'pending',
+      'meta.requesterId': new mongoose.Types.ObjectId(targetUserIdStr),
+    },
+    { status, read: true }
+  );
+
+  await match.populate([
+    { path: 'createdByUserId', select: 'name avatar' },
+    { path: 'scorers', select: 'name avatar' },
+    { path: 'scorerRequests.userId', select: 'name avatar' },
+    { path: 'teams.players.playerId' },
+  ]);
 
   const enrichedMatch = matchService.enrichMatchWithNames(match);
   const io = req.app.get('io');

@@ -54,9 +54,9 @@ function ScoreButton({ score, label, onPress, isActive = false, disabled = false
   };
 
   return (
-    <Animated.View style={[{ transform: [{ scale: scaleValue }] }]}>
+    <Animated.View style={[{ transform: [{ scale: scaleValue }] }, style]}>
       <TouchableOpacity
-        style={[styles.base, buttonStyle, isActive && styles.active, disabled && styles.disabled, style]}
+        style={[styles.base, buttonStyle, isActive && styles.active, disabled && styles.disabled]}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onPress={handlePress}
@@ -111,14 +111,14 @@ function getTextStyle(score, isActive, styles) {
 function createStyles(colors, borderRadius, spacing) {
   return StyleSheet.create({
     base: {
-      width: 64,
-      height: 58,
+      width: '100%',
+      minWidth: 64,
+      height: 54,
       borderRadius: borderRadius.lg,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
       borderColor: colors.border,
-      margin: spacing[1],
       position: 'relative',
     },
     variantDefault: {

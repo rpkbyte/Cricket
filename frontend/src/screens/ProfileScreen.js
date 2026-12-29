@@ -312,6 +312,20 @@ const ProfileScreen = () => {
             )}
           </TouchableOpacity>
 
+          <TouchableOpacity
+            style={styles.previewCta}
+            onPress={() =>
+              navigation.navigate(SCREENS.LIVE_MATCH, {
+                matchId: 'MATCH-LIVE1',
+                previewScorer: true,
+              })
+            }
+            activeOpacity={0.85}
+          >
+            <MaterialCommunityIcons name="cricket" size={18} color={colors.textPrimary} />
+            <Text style={styles.previewCtaText}>Preview Scorer Center (Demo)</Text>
+          </TouchableOpacity>
+
           {error ? <Text style={styles.errorText}>{error}</Text> : null}
         </View>
       </View>
@@ -708,6 +722,22 @@ function createStyles(colors, insets) {
     },
     googleCtaText: {
       color: '#FFFFFF',
+      fontSize: 14.5,
+      fontWeight: '600',
+    },
+    previewCta: {
+      width: '100%',
+      maxWidth: 320,
+      height: 44,
+      borderRadius: 8,
+      backgroundColor: colors.chipBg,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+    },
+    previewCtaText: {
+      color: colors.textPrimary,
       fontSize: 14.5,
       fontWeight: '600',
     },

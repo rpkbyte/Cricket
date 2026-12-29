@@ -93,9 +93,14 @@ exports.handleAction = async (req, res) => {
         }
 
         const requesterId = notification.meta?.requesterId;
-        const matchScorerReqIndex = match.scorerRequests.findIndex(
-          (r) => r.userId?.toString() === requesterId?.toString()
+        let matchScorerReqIndex = match.scorerRequests.findIndex(
+          (r) => r.userId?.toString() === requesterId?.toString() && r.status === 'pending'
         );
+        if (matchScorerReqIndex === -1) {
+          matchScorerReqIndex = match.scorerRequests.findIndex(
+            (r) => r.userId?.toString() === requesterId?.toString()
+          );
+        }
 
         if (matchScorerReqIndex !== -1) {
           match.scorerRequests[matchScorerReqIndex].status = action;
@@ -107,6 +112,13 @@ exports.handleAction = async (req, res) => {
           await match.save();
         }
       }
+
+      await match.populate([
+        { path: 'createdByUserId', select: 'name avatar' },
+        { path: 'scorers', select: 'name avatar' },
+        { path: 'scorerRequests.userId', select: 'name avatar' },
+        { path: 'teams.players.playerId' },
+      ]);
 
       // Emit update to match room
       const io = getIO();

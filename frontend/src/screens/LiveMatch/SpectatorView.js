@@ -19,6 +19,12 @@ const SpectatorView = ({
   currentOver,
   colors,
   blinkAnim,
+  canScore = false,
+  hasRequestedScorer = false,
+  isPreviewMode = false,
+  requestingScorer = false,
+  onRequestScorer,
+  onOpenScorerPreview,
 }) => {
   const [selectedTeamTab, setSelectedTeamTab] = useState(0);
 
@@ -193,6 +199,49 @@ const SpectatorView = ({
               ? `Innings Break • Target ${currentMatch.target}`
               : 'Match paused for break'}
           </Text>
+        </View>
+      )}
+
+      {/* Spectator Actions: Request to Score or Preview Scorer UI */}
+      {!canScore && !isPreviewMode && currentMatch?.status !== 'completed' && (
+        <View style={[styles.scorerBanner, { borderBottomColor: colors.hairline }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.scorerBannerTitle, { color: colors.textPrimary }]}>
+              {hasRequestedScorer ? 'Scorer request sent' : 'Score this match'}
+            </Text>
+            <Text style={[styles.scorerBannerSub, { color: colors.textSecondary }]}>
+              {hasRequestedScorer
+                ? 'Waiting for the match host to approve your request.'
+                : 'Ask host for live scoring access or preview scorer controls.'}
+            </Text>
+          </View>
+          <View style={styles.scorerBannerBtns}>
+            <TouchableOpacity
+              style={[
+                styles.scorerActionPill,
+                { backgroundColor: hasRequestedScorer ? colors.chipBg : colors.primary },
+              ]}
+              disabled={hasRequestedScorer || requestingScorer}
+              onPress={onRequestScorer}
+            >
+              <Text
+                style={[
+                  styles.scorerActionText,
+                  { color: hasRequestedScorer ? colors.textSecondary : '#FFFFFF' },
+                ]}
+              >
+                {hasRequestedScorer ? 'Pending' : requestingScorer ? '...' : 'Request'}
+              </Text>
+            </TouchableOpacity>
+            {onOpenScorerPreview && (
+              <TouchableOpacity
+                style={[styles.scorerActionPill, { backgroundColor: colors.chipBg }]}
+                onPress={onOpenScorerPreview}
+              >
+                <Text style={[styles.scorerActionText, { color: colors.textPrimary }]}>Preview</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       )}
 
@@ -501,6 +550,38 @@ const styles = StyleSheet.create({
   },
   breakText: {
     fontSize: 14,
+    fontWeight: '600',
+  },
+  scorerBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  scorerBannerTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  scorerBannerSub: {
+    fontSize: 12,
+    marginTop: 1,
+  },
+  scorerBannerBtns: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  scorerActionPill: {
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scorerActionText: {
+    fontSize: 12.5,
     fontWeight: '600',
   },
   section: {

@@ -32,6 +32,18 @@ export const markNotificationReadThunk = createAsyncThunk(
   }
 );
 
+export const markAllNotificationsReadThunk = createAsyncThunk(
+  'notifications/markAllRead',
+  async (_, { rejectWithValue }) => {
+    try {
+      await notificationApi.markAllRead();
+      return true;
+    } catch (err) {
+      return rejectWithValue(err.message || 'Failed to mark all notifications as read');
+    }
+  }
+);
+
 export const handleNotificationActionThunk = createAsyncThunk(
   'notifications/handleAction',
   async ({ id, action }, { rejectWithValue }) => {
@@ -84,6 +96,10 @@ const notificationSlice = createSlice({
           state.notifications[index].read = true;
           state.unreadCount = Math.max(0, state.unreadCount - 1);
         }
+      })
+      .addCase(markAllNotificationsReadThunk.fulfilled, (state) => {
+        state.notifications = state.notifications.map((n) => ({ ...n, read: true }));
+        state.unreadCount = 0;
       })
       .addCase(handleNotificationActionThunk.fulfilled, (state, action) => {
         const index = state.notifications.findIndex((n) => n._id === action.payload.id);

@@ -5,6 +5,7 @@ import { ENV } from '~/constants';
 let socket = null;
 let currentUserId = null;
 let currentMatchId = null;
+const socketErrorListeners = new Set();
 
 const SCORE_UPDATE_EVENTS = [
   'score-updated',
@@ -13,11 +14,23 @@ const SCORE_UPDATE_EVENTS = [
   'match-created',
 ];
 
+const getAuthToken = () => {
+  try {
+    return require('../store').default.getState().auth.token || null;
+  } catch (e) {
+    return null;
+  }
+};
+
 export const connectSocket = () => {
   if (!socket) {
     socket = io(ENV.SOCKET_URL, {
       transports: Platform.OS === 'web' ? ['websocket', 'polling'] : ['websocket'],
       autoConnect: true,
+      auth: (cb) => {
+        const token = getAuthToken();
+        cb(token ? { token } : {});
+      },
     });
 
     socket.on('connect', () => {
@@ -37,6 +50,18 @@ export const connectSocket = () => {
     socket.on('connect_error', (error) => {
       console.error('[Socket] Connection Error:', error);
     });
+
+    socket.on('socket-error', (error) => {
+      const message = typeof error === 'string' ? error : error?.message || 'Socket error';
+      console.warn('[Socket] Socket Error:', message);
+      socketErrorListeners.forEach((cb) => {
+        try {
+          cb(error);
+        } catch (err) {
+          console.warn('[Socket] Error in socket-error listener:', err);
+        }
+      });
+    });
   } else if (socket.disconnected && !socket.active) {
     socket.connect();
   }
@@ -51,6 +76,33 @@ export const disconnectSocket = () => {
     socket.disconnect();
     socket = null;
   }
+};
+
+export const reconnectSocketWithAuth = () => {
+  const savedMatchId = currentMatchId;
+  const savedUserId = currentUserId;
+  const hasToken = Boolean(getAuthToken());
+
+  if (socket) {
+    socket.removeAllListeners();
+    socket.disconnect();
+    socket = null;
+  }
+
+  currentMatchId = savedMatchId;
+  currentUserId = hasToken ? savedUserId : null;
+
+  return connectSocket();
+};
+
+export const getSocket = () => socket;
+
+export const listenToSocketErrors = (callback) => {
+  if (typeof callback !== 'function') return () => {};
+  socketErrorListeners.add(callback);
+  return () => {
+    socketErrorListeners.delete(callback);
+  };
 };
 
 export const joinMatch = (matchId) => {

@@ -3,7 +3,39 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ENV } from '~/constants';
 import { disconnectSocket } from './socket';
 
-const deviceId = 'device-' + Math.random().toString(36).substring(2, 10);
+const DEVICE_ID_STORAGE_KEY = '@cricket_device_id';
+let cachedDeviceId = null;
+let deviceIdInitPromise = null;
+
+const createDeviceId = () =>
+  `device-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 10)}`;
+
+export const getDeviceId = async () => {
+  if (cachedDeviceId) return cachedDeviceId;
+  if (!deviceIdInitPromise) {
+    deviceIdInitPromise = (async () => {
+      try {
+        const stored = await AsyncStorage.getItem(DEVICE_ID_STORAGE_KEY);
+        if (stored) {
+          cachedDeviceId = stored;
+          return stored;
+        }
+        const generated = createDeviceId();
+        cachedDeviceId = generated;
+        await AsyncStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+        return generated;
+      } catch (storageError) {
+        if (!cachedDeviceId) {
+          cachedDeviceId = createDeviceId();
+        }
+        return cachedDeviceId;
+      } finally {
+        deviceIdInitPromise = null;
+      }
+    })();
+  }
+  return deviceIdInitPromise;
+};
 
 // ─── Axios Instance ────────────────────────────────────────────────────────────
 const apiClient = axios.create({
@@ -12,13 +44,16 @@ const apiClient = axios.create({
   headers: {
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    'x-device-id': deviceId,
   },
 });
 
 // ─── Request Interceptor ───────────────────────────────────────────────────────
 apiClient.interceptors.request.use(
-  (config) => {
+  async (config) => {
+    const devId = cachedDeviceId || (await getDeviceId());
+    if (devId) {
+      config.headers['x-device-id'] = devId;
+    }
     const store = require('../store').default;
     const token = store.getState().auth.token;
     if (token) {
@@ -76,6 +111,9 @@ export const matchApi = {
   /** Add a ball delivery */
   addBall: (matchId, payload) => apiClient.post(`/matches/${matchId}/ball`, payload),
 
+  /** Undo last ball delivery */
+  undoBall: (matchId) => apiClient.post(`/matches/${matchId}/undo-ball`),
+
   /** Invite a player to a match */
   invitePlayer: (id, payload) => apiClient.post(`/matches/${id}/invite-player`, payload),
 
@@ -132,6 +170,9 @@ export const playerApi = {
 
   /** Get public player profile */
   getPlayerProfile: (id) => apiClient.get(`/players/${id}`),
+
+  /** Get player match-by-match performances */
+  getPlayerPerformances: (id) => apiClient.get(`/players/${id}/performance`),
 };
 
 // ─── User API ──────────────────────────────────────────────────────────────────
@@ -142,8 +183,27 @@ export const userApi = {
   /** Get current user profile */
   getProfile: () => apiClient.get('/users/me'),
 
+  /** Get current user's dashboard summary */
+  getDashboard: () => apiClient.get('/users/me/dashboard'),
+
   /** Update profile (name, displayName, bio, role, avatar) */
   updateProfile: (data) => apiClient.patch('/users/me', data),
+
+  /** Update user avatar */
+  updateAvatar: (avatar) => {
+    if (typeof FormData !== 'undefined' && avatar instanceof FormData) {
+      return apiClient.post('/users/me/avatar', avatar, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    return apiClient.post('/users/me/avatar', { avatar });
+  },
+
+  /** Update user account privacy (public vs private) */
+  updatePrivacy: (isPrivate) => apiClient.patch('/users/me/privacy', { isPrivate }),
+
+  /** Permanently delete user account */
+  deleteAccount: () => apiClient.delete('/users/me'),
 
   /** Get user's match history */
   getMatchHistory: () => apiClient.get('/users/me/matches'),
@@ -179,8 +239,34 @@ export const notificationApi = {
   getNotifications: () => apiClient.get('/notifications'),
   /** Mark notification as read */
   markRead: (id) => apiClient.patch(`/notifications/${id}/read`),
+  /** Mark all notifications as read */
+  markAllRead: () => apiClient.patch('/notifications/read-all'),
   /** Handle actionable notification */
   handleAction: (id, action) => apiClient.patch(`/notifications/${id}/action`, { action }),
+};
+
+// ─── Moderation & Safety API ──────────────────────────────────────────────────
+export const moderationApi = {
+  /** Report a match, comment, or user */
+  reportContent: ({ targetType, targetId, reason, details }) =>
+    apiClient.post('/moderation/reports', { targetType, targetId, reason, details }),
+  /** Block a user */
+  blockUser: (userId) => apiClient.post(`/moderation/blocks/${userId}`),
+  /** Unblock a user */
+  unblockUser: (userId) => apiClient.delete(`/moderation/blocks/${userId}`),
+  /** Get blocked users list */
+  getBlockedUsers: () => apiClient.get('/moderation/blocks'),
+  /** Get pending follow requests */
+  getFollowRequests: () => apiClient.get('/moderation/follow-requests'),
+  /** Respond to a follow request */
+  respondFollowRequest: (requestId, status) =>
+    apiClient.patch(`/moderation/follow-requests/${requestId}`, { status }),
+  /** Admin: list content reports */
+  getAdminReports: (status) =>
+    apiClient.get(`/moderation/admin/reports${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  /** Admin: resolve or dismiss a report */
+  resolveReport: (reportId, payload) =>
+    apiClient.patch(`/moderation/admin/reports/${reportId}`, payload),
 };
 
 export default apiClient;

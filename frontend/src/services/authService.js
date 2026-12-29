@@ -3,7 +3,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { userApi } from './api';
 import { disconnectSocket } from './socket';
 import store from '../store';
-import { loginSuccess, logout, setLoading, setError, setAuth } from '../store/authSlice';
+import {
+  loginSuccess,
+  logout,
+  setLoading,
+  setError,
+  setAuth,
+  setPrivacy,
+  updateUserAvatar,
+} from '../store/authSlice';
 import { resetMatch } from '../store/matchSlice';
 import { clearNotifications } from '../store/notificationSlice';
 
@@ -101,6 +109,77 @@ export const authService = {
   },
 
   /**
+   * Update user avatar & sync Redux + AsyncStorage
+   */
+  updateAvatar: async (avatar) => {
+    const response = await userApi.updateAvatar(avatar);
+    if (response?.success !== false) {
+      const state = store.getState().auth;
+      const nextAvatar =
+        response?.data?.avatar !== undefined
+          ? response.data.avatar
+          : response?.data?.user?.avatar !== undefined
+            ? response.data.user.avatar
+            : typeof avatar === 'string' || avatar === null
+              ? avatar
+              : state.user?.avatar || null;
+
+      store.dispatch(updateUserAvatar(nextAvatar));
+
+      if (state.token) {
+        const nextUser = response?.data?.user || (state.user ? { ...state.user, avatar: nextAvatar } : null);
+        await authService.saveAuthData({
+          user: nextUser,
+          playerProfile: response?.data?.playerProfile || state.playerProfile,
+          followersCount: state.followersCount ?? 0,
+          followingCount: state.followingCount ?? 0,
+          token: state.token,
+        });
+      }
+    }
+    return response;
+  },
+
+  /**
+   * Update account privacy setting & sync Redux + AsyncStorage
+   */
+  updatePrivacy: async (isPrivate) => {
+    const response = await userApi.updatePrivacy(isPrivate);
+    if (response?.success !== false) {
+      const nextPrivacy =
+        typeof response?.data?.isPrivate === 'boolean'
+          ? response.data.isPrivate
+          : typeof response?.data?.user?.isPrivate === 'boolean'
+            ? response.data.user.isPrivate
+            : Boolean(isPrivate);
+      store.dispatch(setPrivacy(nextPrivacy));
+
+      const state = store.getState().auth;
+      if (state.token && state.user) {
+        await authService.saveAuthData({
+          user: { ...state.user, isPrivate: nextPrivacy },
+          playerProfile: state.playerProfile,
+          followersCount: state.followersCount ?? 0,
+          followingCount: state.followingCount ?? 0,
+          token: state.token,
+        });
+      }
+    }
+    return response;
+  },
+
+  /**
+   * Delete current account on backend & clear local auth session
+   */
+  deleteAccount: async () => {
+    const response = await userApi.deleteAccount();
+    if (response?.success !== false) {
+      await authService.logout();
+    }
+    return response;
+  },
+
+  /**
    * Complete Google Login flow with backend
    */
   handleGoogleLogin: async (idToken) => {
@@ -117,12 +196,17 @@ export const authService = {
         };
         store.dispatch(loginSuccess(authData));
         await authService.saveAuthData(authData);
-        authService.refreshProfile();
+
+        if (!response.data?.user || !response.data?.playerProfile) {
+          authService.refreshProfile();
+        }
       } else {
         store.dispatch(setError(response.message || 'Login failed'));
       }
+      return response;
     } catch (error) {
       store.dispatch(setError(error.message || 'Login failed'));
+      return null;
     } finally {
       store.dispatch(setLoading(false));
     }

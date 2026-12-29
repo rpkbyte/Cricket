@@ -3,7 +3,6 @@ import { matchApi } from '~/services/api';
 
 /**
  * Match slice — manages live match state
- * Extend reducers as backend integration is added
  */
 const initialState = {
   // Current match info
@@ -38,17 +37,15 @@ const initialState = {
   // Ball-by-ball log for current over
   currentOver: [],
 
-  // All deliveries this innings
-  deliveries: [],
-
   // Match status ('upcoming' | 'live' | 'completed')
   status: 'upcoming',
 
   // Target (set after 1st innings)
   target: null,
 
-  // Loading state for async actions
+  // Loading & fetch error states for async actions
   isLoading: false,
+  fetchStatus: 'idle',
   error: null,
 };
 
@@ -58,7 +55,7 @@ export const createMatchThunk = createAsyncThunk('match/create', async (matchDat
     const res = await matchApi.createMatch(matchData);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to create match');
+    return rejectWithValue(err?.message || 'Failed to create match');
   }
 });
 
@@ -67,7 +64,10 @@ export const fetchMatchThunk = createAsyncThunk('match/fetch', async (matchId, {
     const res = await matchApi.getMatch(matchId);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to fetch match');
+    return rejectWithValue({
+      status: err?.status ?? null,
+      message: err?.message || 'Failed to fetch match',
+    });
   }
 });
 
@@ -76,7 +76,7 @@ export const startMatchThunk = createAsyncThunk('match/start', async (matchId, {
     const res = await matchApi.startMatch(matchId);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to start match');
+    return rejectWithValue(err?.message || 'Failed to start match');
   }
 });
 
@@ -85,7 +85,16 @@ export const addBallThunk = createAsyncThunk('match/addBall', async ({ matchId, 
     const res = await matchApi.addBall(matchId, payload);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to add ball');
+    return rejectWithValue(err?.message || 'Failed to add ball');
+  }
+});
+
+export const undoBallThunk = createAsyncThunk('match/undoBall', async (matchId, { rejectWithValue }) => {
+  try {
+    const res = await matchApi.undoBall(matchId);
+    return res.data;
+  } catch (err) {
+    return rejectWithValue(err?.message || 'Failed to undo ball');
   }
 });
 
@@ -94,7 +103,7 @@ export const replacePlayerThunk = createAsyncThunk('match/replacePlayer', async 
     const res = await matchApi.replacePlayer(matchId, payload);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to replace player');
+    return rejectWithValue(err?.message || 'Failed to replace player');
   }
 });
 
@@ -103,7 +112,7 @@ export const requestScorerThunk = createAsyncThunk('match/requestScorer', async 
     const res = await matchApi.requestScorer(matchId);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to send scorer request');
+    return rejectWithValue(err?.message || 'Failed to send scorer request');
   }
 });
 
@@ -112,7 +121,7 @@ export const scorerResponseThunk = createAsyncThunk('match/scorerResponse', asyn
     const res = await matchApi.respondScorerRequest(matchId, payload);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to respond to scorer request');
+    return rejectWithValue(err?.message || 'Failed to respond to scorer request');
   }
 });
 
@@ -121,7 +130,7 @@ export const setCurrentPlayersThunk = createAsyncThunk('match/setCurrentPlayers'
     const res = await matchApi.setCurrentPlayers(matchId, payload);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to update player');
+    return rejectWithValue(err?.message || 'Failed to update player');
   }
 });
 
@@ -130,7 +139,7 @@ export const startSecondInningsThunk = createAsyncThunk('match/startSecondInning
     const res = await matchApi.startSecondInnings(matchId);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to start second innings');
+    return rejectWithValue(err?.message || 'Failed to start second innings');
   }
 });
 
@@ -139,7 +148,7 @@ export const takeBreakThunk = createAsyncThunk('match/takeBreak', async (matchId
     const res = await matchApi.takeBreak(matchId);
     return res.data;
   } catch (err) {
-    return rejectWithValue(err.message || 'Failed to toggle break');
+    return rejectWithValue(err?.message || 'Failed to toggle break');
   }
 });
 
@@ -148,6 +157,7 @@ const MATCH_SYNC_FULFILLED_TYPES = new Set([
   fetchMatchThunk.fulfilled.type,
   startMatchThunk.fulfilled.type,
   addBallThunk.fulfilled.type,
+  undoBallThunk.fulfilled.type,
   replacePlayerThunk.fulfilled.type,
   scorerResponseThunk.fulfilled.type,
   setCurrentPlayersThunk.fulfilled.type,
@@ -206,6 +216,7 @@ const syncMatchState = (state, matchData) => {
   if (!matchData?.matchId) return;
 
   state.currentMatch = matchData;
+  state.error = null;
   if (state.currentMatch.current) {
     state.currentMatch.current.freeHit = Boolean(matchData.current?.freeHit);
   }
@@ -295,63 +306,6 @@ const matchSlice = createSlice({
       state.currentMatch = action.payload;
     },
 
-    // Update live score
-    updateScore: (state, action) => {
-      const { team, runs, wickets, balls } = action.payload;
-      if (state.score[team]) {
-        state.score[team].runs = runs ?? state.score[team].runs;
-        state.score[team].wickets = wickets ?? state.score[team].wickets;
-        state.score[team].balls = balls ?? state.score[team].balls;
-        state.score[team].overs = Math.floor(
-          (balls ?? state.score[team].balls) / 6
-        );
-      }
-    },
-
-    // Add a delivery to the current over
-    addDelivery: (state, action) => {
-      state.currentOver.push(action.payload);
-      state.deliveries.push(action.payload);
-    },
-
-    // Move to next over (clear current over log)
-    nextOver: (state) => {
-      state.currentOver = [];
-    },
-
-    // Set batting team
-    setBattingTeam: (state, action) => {
-      state.battingTeam = action.payload;
-    },
-
-    // Switch innings
-    switchInnings: (state) => {
-      state.currentInnings = state.currentInnings === 1 ? 2 : 1;
-      state.currentOver = [];
-      // Set target from 1st innings
-      const firstBattingTeam = state.battingTeam;
-      state.target = state.score[firstBattingTeam].runs + 1;
-      state.battingTeam = firstBattingTeam === 'teamA' ? 'teamB' : 'teamA';
-    },
-
-    // Set match status
-    setMatchStatus: (state, action) => {
-      state.status = action.payload;
-    },
-
-    // Set team names
-    setTeams: (state, action) => {
-      const { teamA, teamB } = action.payload;
-      if (teamA) {
-        state.score.teamA.name = teamA.name || '';
-        state.score.teamA.shortName = teamA.shortName || '';
-      }
-      if (teamB) {
-        state.score.teamB.name = teamB.name || '';
-        state.score.teamB.shortName = teamB.shortName || '';
-      }
-    },
-
     // Handle updates from socket
     setMatchFromSocket: (state, action) => {
       syncMatchState(state, action.payload);
@@ -359,21 +313,20 @@ const matchSlice = createSlice({
 
     // Reset full match state
     resetMatch: () => initialState,
-
-    // Set loading
-    setLoading: (state, action) => {
-      state.isLoading = action.payload;
-    },
-
-    // Set error
-    setError: (state, action) => {
-      state.error = action.payload;
-      state.isLoading = false;
-    },
   },
   extraReducers: (builder) => {
-    // Shared pending/rejected/fulfilled states for match operations
+    // Track fetchMatchThunk status specifically for restricted/error screens
     builder
+      .addCase(fetchMatchThunk.pending, (state) => {
+        state.fetchStatus = 'loading';
+      })
+      .addCase(fetchMatchThunk.fulfilled, (state) => {
+        state.fetchStatus = 'succeeded';
+      })
+      .addCase(fetchMatchThunk.rejected, (state) => {
+        state.fetchStatus = 'failed';
+      })
+      // Shared pending/rejected/fulfilled states for match operations
       .addMatcher(
         (action) => action.type.startsWith('match/') && action.type.endsWith('/pending'),
         (state) => {
@@ -403,17 +356,8 @@ const matchSlice = createSlice({
 
 export const {
   setMatch,
-  updateScore,
-  addDelivery,
-  nextOver,
-  setBattingTeam,
-  switchInnings,
-  setMatchStatus,
-  setTeams,
   setMatchFromSocket,
   resetMatch,
-  setLoading,
-  setError,
 } = matchSlice.actions;
 
 // ─── Selectors ────────────────────────────────────────────────────────────────
@@ -424,6 +368,8 @@ export const selectCurrentOver = (state) => state.match.currentOver;
 export const selectMatchStatus = (state) => state.match.status;
 export const selectTarget = (state) => state.match.target;
 export const selectIsLoading = (state) => state.match.isLoading;
+export const selectMatchError = (state) => state.match.error;
+export const selectMatchFetchStatus = (state) => state.match.fetchStatus;
 
 // Rate selectors — derived from the backend engine snapshot (currentMatch.computed)
 /** Current Run Rate — runs per over scored so far */

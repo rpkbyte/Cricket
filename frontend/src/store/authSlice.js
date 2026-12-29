@@ -42,6 +42,16 @@ const authSlice = createSlice({
         state.followingCount = action.payload.followingCount;
       }
     },
+    setPrivacy: (state, action) => {
+      if (state.user) {
+        state.user.isPrivate = Boolean(action.payload);
+      }
+    },
+    updateUserAvatar: (state, action) => {
+      if (state.user) {
+        state.user.avatar = action.payload;
+      }
+    },
     loginSuccess: (state, action) => {
       state.user = action.payload?.user || null;
       state.token = action.payload?.token || null;
@@ -79,6 +89,8 @@ export const {
   setAuth,
   setPlayerProfile,
   setFollowCounts,
+  setPrivacy,
+  updateUserAvatar,
   loginSuccess,
   logout,
   setLoading,

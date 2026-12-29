@@ -1,14 +1,14 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
+  FlatList,
   ScrollView,
   StyleSheet,
   StatusBar,
   TouchableOpacity,
   RefreshControl,
   ActivityIndicator,
-  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
@@ -25,13 +25,25 @@ import MatchFeedCard from '~/components/MatchFeedCard';
 import StoryViewerModal from '~/components/StoryViewerModal';
 import CommentsSheetModal from '~/components/CommentsSheetModal';
 import MatchOptionsSheetModal from '~/components/MatchOptionsSheetModal';
+import ResponsiveShell from '~/components/ResponsiveShell';
+import { FeedSkeleton, ErrorState, EmptyState } from '~/components/StateViews';
+import { showToast } from '~/components/Toast';
+import { showAlert, showConfirm } from '~/utils/dialog';
 import { toHandle } from '~/utils/helpers';
 import { triggerLightHaptic } from '~/utils/haptics';
 
+const PAGE_SIZE = 15;
+
+const FEED_MODES = [
+  { id: 'all', label: 'All Matches' },
+  { id: 'following', label: 'Following' },
+];
+
 /**
  * HomeScreen — Modern Instagram-style Home Feed
- * Top bar (Wordmark + Create / Heart Notifications / Live DM shortcut),
- * horizontal Stories rail for live & active matches, and edge-to-edge match feed cards.
+ * Top bar (Wordmark + Create / Heart Notifications / Live Center),
+ * horizontal Stories rail for live & active matches, All/Following feed switcher,
+ * and paginated virtualized match feed cards inside ResponsiveShell.
  */
 function HomeScreen() {
   const { colors, isDark } = useTheme();
@@ -43,40 +55,110 @@ function HomeScreen() {
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [matches, setMatches] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [feedMode, setFeedMode] = useState('all');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState(null);
+
+  const matchesCountRef = useRef(0);
+  matchesCountRef.current = matches.length;
+  const loadingMoreRef = useRef(false);
 
   // Modals state
   const [storyViewer, setStoryViewer] = useState({ visible: false, index: 0 });
   const [commentMatch, setCommentMatch] = useState(null);
   const [optionsMatch, setOptionsMatch] = useState(null);
 
-  const fetchMatches = useCallback(async (isRefresh = false) => {
-    if (isRefresh) {
+  const fetchMatches = useCallback(async (targetPage = 1, { refresh = false, silent = false } = {}) => {
+    const isFirstPage = targetPage === 1;
+    if (!isFirstPage) {
+      if (loadingMoreRef.current) return;
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+    } else if (refresh) {
       setRefreshing(true);
-    } else {
+      setError(null);
+    } else if (!silent) {
       setLoading(true);
+      setError(null);
     }
+
     try {
-      const res = await matchApi.getMatches({ limit: 30 });
+      const res = await matchApi.getMatches({ page: targetPage, limit: PAGE_SIZE });
+      if (res && res.success === false) {
+        throw new Error(res.message || 'Failed to load matches');
+      }
+
       const data = res?.data || res;
-      const list = data?.matches || (Array.isArray(data) ? data : []);
-      setMatches(list);
+      const list = Array.isArray(data?.matches)
+        ? data.matches
+        : Array.isArray(data)
+          ? data
+          : [];
+      const pagination = res?.data?.pagination || data?.pagination;
+      const resolvedPage = pagination?.page ?? targetPage;
+      const totalPages =
+        pagination?.pages ?? (list.length >= PAGE_SIZE ? resolvedPage + 1 : resolvedPage);
+
+      setPage(resolvedPage);
+      setHasMore(resolvedPage < totalPages);
+      setError(null);
+
+      if (isFirstPage) {
+        setMatches(list);
+      } else {
+        setMatches((prev) => {
+          const seen = new Set(prev.map((m) => m.matchId || m._id));
+          const uniqueNext = list.filter((m) => !seen.has(m.matchId || m._id));
+          return [...prev, ...uniqueNext];
+        });
+      }
     } catch (err) {
-      console.warn('[HomeScreen] Failed to fetch matches:', err?.message);
+      const message = err?.message || 'Could not load matches. Please try again.';
+      console.warn('[HomeScreen] Failed to fetch matches:', message);
+      if (isFirstPage) {
+        if (matchesCountRef.current === 0) {
+          setError(message);
+        } else if (refresh) {
+          showToast(message, 'error');
+        }
+      } else {
+        showToast('Could not load more matches', 'error');
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (isFirstPage) {
+        setLoading(false);
+        setRefreshing(false);
+      } else {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      fetchMatches(false);
+      fetchMatches(1, { silent: matchesCountRef.current > 0 });
       if (isLoggedIn) {
         dispatch(fetchNotificationsThunk());
       }
     }, [fetchMatches, isLoggedIn, dispatch])
+  );
+
+  const promptSignIn = useCallback(
+    (message) => {
+      showConfirm({
+        title: 'Sign in required',
+        message,
+        confirmText: 'Sign in',
+        cancelText: 'Cancel',
+        onConfirm: () => navigation.navigate(SCREENS.PROFILE),
+      });
+    },
+    [navigation]
   );
 
   // Order stories: live matches first, then break/waiting/recent
@@ -87,6 +169,21 @@ function HomeScreen() {
       .slice(0, 12);
   }, [matches]);
 
+  const displayedMatches = useMemo(() => {
+    if (feedMode !== 'following') return matches;
+    const currentId = currentUser?._id?.toString();
+    return matches.filter((m) => {
+      const hostId = (m.createdByUserId?._id || m.createdByUserId)?.toString();
+      return Boolean(
+        m.social?.isFollowingHost ||
+          (currentId && hostId && hostId === currentId) ||
+          (m.createdByUserId?._id &&
+            currentUser?._id &&
+            m.createdByUserId._id === currentUser._id)
+      );
+    });
+  }, [matches, feedMode, currentUser?._id]);
+
   const updateMatchSocial = useCallback((matchId, updater) => {
     setMatches((prev) =>
       prev.map((m) => {
@@ -94,7 +191,10 @@ function HomeScreen() {
         const currentSocial = m.social || {};
         return {
           ...m,
-          social: typeof updater === 'function' ? updater(currentSocial) : { ...currentSocial, ...updater },
+          social:
+            typeof updater === 'function'
+              ? updater(currentSocial)
+              : { ...currentSocial, ...updater },
         };
       })
     );
@@ -103,7 +203,7 @@ function HomeScreen() {
   const handleToggleLike = useCallback(
     async (match) => {
       if (!isLoggedIn) {
-        Alert.alert('Sign in required', 'Sign in on the Profile tab to like matches.');
+        promptSignIn('Sign in on the Profile tab to like matches.');
         return;
       }
       const prevLiked = Boolean(match.social?.isLiked);
@@ -125,15 +225,16 @@ function HomeScreen() {
         }
       } catch (err) {
         updateMatchSocial(match.matchId, { isLiked: prevLiked, likesCount: prevCount });
+        showToast(err?.message || 'Could not update like', 'error');
       }
     },
-    [isLoggedIn, updateMatchSocial]
+    [isLoggedIn, promptSignIn, updateMatchSocial]
   );
 
   const handleToggleBookmark = useCallback(
     async (match) => {
       if (!isLoggedIn) {
-        Alert.alert('Sign in required', 'Sign in on the Profile tab to save matches.');
+        promptSignIn('Sign in on the Profile tab to save matches.');
         return;
       }
       const prevSaved = Boolean(match.social?.isBookmarked);
@@ -146,68 +247,285 @@ function HomeScreen() {
             isBookmarked: res.data.bookmarked,
             bookmarksCount: res.data.bookmarksCount,
           });
+          showToast(res.data.bookmarked ? 'Match saved' : 'Removed from saved');
         }
       } catch (err) {
         updateMatchSocial(match.matchId, { isBookmarked: prevSaved });
+        showToast(err?.message || 'Could not update saved match', 'error');
       }
     },
-    [isLoggedIn, updateMatchSocial]
+    [isLoggedIn, promptSignIn, updateMatchSocial]
   );
 
-  const handleRequestScorer = async (match) => {
-    if (!isLoggedIn) {
-      Alert.alert('Sign in required', 'Please sign in to request scorer access.');
+  const handleRequestScorer = useCallback(
+    async (match) => {
+      if (!isLoggedIn) {
+        promptSignIn('Please sign in to request scorer access.');
+        return;
+      }
+      try {
+        const res = await matchApi.requestScorer(match.matchId);
+        if (res?.success) {
+          showToast('Scorer request sent to the match owner.', 'success');
+          fetchMatches(1, { refresh: true });
+        }
+      } catch (err) {
+        showAlert('Error', err?.message || 'Could not send request');
+      }
+    },
+    [isLoggedIn, promptSignIn, fetchMatches]
+  );
+
+  const handleDeleteMatch = useCallback((match) => {
+    showConfirm({
+      title: 'Delete Match',
+      message: `Delete ${match.teams?.[0]?.name || 'Team A'} vs ${match.teams?.[1]?.name || 'Team B'}?`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          const res = await matchApi.deleteMatch(match.matchId);
+          if (res?.success) {
+            setMatches((prev) => prev.filter((m) => m.matchId !== match.matchId));
+            showToast('Match deleted', 'success');
+          }
+        } catch (err) {
+          showAlert('Error', err?.message || 'Failed to delete match');
+        }
+      },
+    });
+  }, []);
+
+  const handleBlockedUser = useCallback((blockedUserId) => {
+    if (!blockedUserId) return;
+    const blockedIdStr = blockedUserId.toString();
+    setMatches((prev) =>
+      prev.filter(
+        (m) => (m.createdByUserId?._id || m.createdByUserId)?.toString() !== blockedIdStr
+      )
+    );
+  }, []);
+
+  const handlePressMatch = useCallback(
+    (match) => {
+      if (match?.matchId) {
+        navigation.navigate(SCREENS.LIVE_MATCH, { matchId: match.matchId });
+      }
+    },
+    [navigation]
+  );
+
+  const handlePressHost = useCallback(
+    (userId, name, avatar) => {
+      if (!userId) return;
+      if (currentUser?._id && userId.toString() === currentUser._id.toString()) {
+        navigation.navigate(SCREENS.PROFILE);
+        return;
+      }
+      navigation.navigate(SCREENS.USER_PROFILE, { userId, name, avatar });
+    },
+    [currentUser?._id, navigation]
+  );
+
+  const handleLoadMore = useCallback(() => {
+    if (
+      !hasMore ||
+      loading ||
+      refreshing ||
+      loadingMoreRef.current ||
+      displayedMatches.length === 0
+    ) {
       return;
     }
-    try {
-      const res = await matchApi.requestScorer(match.matchId);
-      if (res?.success) {
-        Alert.alert('Request Sent', 'Scorer request sent to the match owner.');
-        fetchMatches(true);
-      }
-    } catch (err) {
-      Alert.alert('Error', err?.message || 'Could not send request');
-    }
-  };
+    fetchMatches(page + 1);
+  }, [hasMore, loading, refreshing, displayedMatches.length, page, fetchMatches]);
 
-  const handleDeleteMatch = (match) => {
-    Alert.alert(
-      'Delete Match',
-      `Delete ${match.teams?.[0]?.name || 'Team A'} vs ${match.teams?.[1]?.name || 'Team B'}?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const res = await matchApi.deleteMatch(match.matchId);
-              if (res?.success) {
-                setMatches((prev) => prev.filter((m) => m.matchId !== match.matchId));
-              }
-            } catch (err) {
-              Alert.alert('Error', err?.message || 'Failed to delete match');
-            }
-          },
-        },
-      ]
+  const listHeader = useMemo(
+    () => (
+      <View>
+        {/* Horizontal Stories Rail */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.storiesRail}
+          style={styles.storiesRailContainer}
+        >
+          {/* Your Story / Quick Create */}
+          <TouchableOpacity
+            style={styles.storyItem}
+            onPress={() => {
+              triggerLightHaptic();
+              navigation.navigate(SCREENS.CREATE);
+            }}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="New match"
+          >
+            <View style={styles.yourStoryWrap}>
+              <Avatar
+                uri={currentUser?.avatar}
+                name={currentUser?.name || '+'}
+                size={62}
+              />
+              <View
+                style={[
+                  styles.storyAddBadge,
+                  { backgroundColor: colors.primary, borderColor: colors.background },
+                ]}
+              >
+                <Ionicons name="add" size={14} color="#FFFFFF" />
+              </View>
+            </View>
+            <Text style={styles.storyLabel} numberOfLines={1}>
+              New match
+            </Text>
+          </TouchableOpacity>
+
+          {/* Match Stories */}
+          {storyMatches.map((match, idx) => {
+            const isLive = match.status === 'live';
+            const teamA = match.teams?.[0]?.name || 'A';
+            const teamB = match.teams?.[1]?.name || 'B';
+            const hostName = match.createdByUserId?.name || teamA;
+            const label = isLive ? `${teamA} v ${teamB}` : toHandle(hostName);
+
+            return (
+              <TouchableOpacity
+                key={match.matchId || match._id || idx}
+                style={styles.storyItem}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setStoryViewer({ visible: true, index: idx });
+                }}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={isLive ? `LIVE ${label}` : label}
+              >
+                <View style={styles.storyAvatarWrap}>
+                  <Avatar
+                    uri={match.createdByUserId?.avatar}
+                    name={teamA}
+                    size={66}
+                    showRing={
+                      isLive || match.status === 'break' || match.status === 'waiting'
+                    }
+                    ringColor={
+                      isLive || match.status === 'waiting' ? undefined : colors.border
+                    }
+                  />
+                  {isLive && (
+                    <View
+                      style={[
+                        styles.storyLiveTag,
+                        { backgroundColor: colors.badgeDangerBg || colors.danger, borderColor: colors.background },
+                      ]}
+                    >
+                      <Text style={styles.storyLiveTagText}>LIVE</Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.storyLabel} numberOfLines={1}>
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {/* Feed Mode Switcher Pills */}
+        <View style={styles.feedFilterBar} accessibilityRole="tablist">
+          {FEED_MODES.map((mode) => {
+            const active = feedMode === mode.id;
+            return (
+              <TouchableOpacity
+                key={mode.id}
+                style={[styles.filterPill, active && styles.filterPillActive]}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setFeedMode(mode.id);
+                }}
+                activeOpacity={0.75}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={mode.label}
+              >
+                <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>
+                  {mode.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+    ),
+    [styles, navigation, currentUser, colors, storyMatches, feedMode]
+  );
+
+  const renderEmptyComponent = () => {
+    if (loading && matches.length === 0) {
+      return <FeedSkeleton count={3} />;
+    }
+
+    if (feedMode === 'following') {
+      if (!isLoggedIn) {
+        return (
+          <EmptyState
+            icon="people-outline"
+            title="Sign in for Following feed"
+            message="Sign in to follow hosts and players and see their matches here."
+            actionLabel="Sign in"
+            onAction={() => navigation.navigate(SCREENS.PROFILE)}
+          />
+        );
+      }
+
+      return (
+        <EmptyState
+          icon="people-outline"
+          title="No matches from people you follow"
+          message="Follow players and hosts in Explore, or switch back to All Matches."
+          actionLabel="Explore Players"
+          onAction={() => navigation.navigate(SCREENS.EXPLORE)}
+        />
+      );
+    }
+
+    return (
+      <EmptyState
+        icon="radio-outline"
+        title="No matches in your feed yet"
+        message="Start a quick match or follow players to see live ball-by-ball updates here."
+        actionLabel="Create a Match"
+        onAction={() => navigation.navigate(SCREENS.CREATE)}
+      />
     );
   };
 
-  const handlePressMatch = (match) => {
-    if (match?.matchId) {
-      navigation.navigate(SCREENS.LIVE_MATCH, { matchId: match.matchId });
-    }
-  };
-
-  const handlePressHost = (userId, name, avatar) => {
-    if (!userId) return;
-    if (currentUser?._id && userId.toString() === currentUser._id.toString()) {
-      navigation.navigate(SCREENS.PROFILE);
-      return;
-    }
-    navigation.navigate(SCREENS.USER_PROFILE, { userId, name, avatar });
-  };
+  const renderMatchItem = useCallback(
+    ({ item }) => (
+      <MatchFeedCard
+        match={item}
+        onPressMatch={handlePressMatch}
+        onPressHost={handlePressHost}
+        onToggleLike={handleToggleLike}
+        onToggleBookmark={handleToggleBookmark}
+        onOpenComments={(m) => setCommentMatch(m)}
+        onOpenOptions={(m) => setOptionsMatch(m)}
+        onPressStory={(m) => {
+          const idx = storyMatches.findIndex((s) => s.matchId === m.matchId);
+          setStoryViewer({ visible: true, index: idx >= 0 ? idx : 0 });
+        }}
+      />
+    ),
+    [
+      handlePressMatch,
+      handlePressHost,
+      handleToggleLike,
+      handleToggleBookmark,
+      storyMatches,
+    ]
+  );
 
   return (
     <View style={styles.screen}>
@@ -230,6 +548,7 @@ function HomeScreen() {
                 triggerLightHaptic();
                 navigation.navigate(SCREENS.CREATE);
               }}
+              accessibilityRole="button"
               accessibilityLabel="Create match"
             >
               <Ionicons name="add-circle-outline" size={25} color={colors.textPrimary} />
@@ -243,135 +562,61 @@ function HomeScreen() {
                 triggerLightHaptic();
                 navigation.navigate(SCREENS.LIVE_TAB);
               }}
-              accessibilityLabel="Live center"
+              accessibilityRole="button"
+              accessibilityLabel="Live Center"
             >
-              <Ionicons name="paper-plane-outline" size={23} color={colors.textPrimary} />
+              <Ionicons name="radio-outline" size={23} color={colors.textPrimary} />
             </TouchableOpacity>
           </View>
         }
       />
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => fetchMatches(true)}
-            tintColor={colors.textSecondary}
-          />
-        }
-      >
-        {/* Horizontal Stories Rail */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.storiesRail}
-          style={styles.storiesRailContainer}
-        >
-          {/* Your Story / Quick Create */}
-          <TouchableOpacity
-            style={styles.storyItem}
-            onPress={() => {
-              triggerLightHaptic();
-              navigation.navigate(SCREENS.CREATE);
-            }}
-            activeOpacity={0.75}
-          >
-            <View style={styles.yourStoryWrap}>
-              <Avatar
-                uri={currentUser?.avatar}
-                name={currentUser?.name || '+'}
-                size={62}
+      <ResponsiveShell maxWidth={620}>
+        {error && matches.length === 0 && !loading ? (
+          <ScrollView
+            contentContainerStyle={styles.errorScrollContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => fetchMatches(1, { refresh: true })}
+                tintColor={colors.textSecondary}
               />
-              <View style={[styles.storyAddBadge, { backgroundColor: colors.primary, borderColor: colors.background }]}>
-                <Ionicons name="add" size={14} color="#FFFFFF" />
-              </View>
-            </View>
-            <Text style={styles.storyLabel} numberOfLines={1}>
-              New match
-            </Text>
-          </TouchableOpacity>
-
-          {/* Match Stories */}
-          {storyMatches.map((match, idx) => {
-            const isLive = match.status === 'live';
-            const teamA = match.teams?.[0]?.name || 'A';
-            const teamB = match.teams?.[1]?.name || 'B';
-            const hostName = match.createdByUserId?.name || `${teamA}`;
-            const label = isLive ? `${teamA} v ${teamB}` : toHandle(hostName);
-
-            return (
-              <TouchableOpacity
-                key={match.matchId || match._id || idx}
-                style={styles.storyItem}
-                onPress={() => {
-                  triggerLightHaptic();
-                  setStoryViewer({ visible: true, index: idx });
-                }}
-                activeOpacity={0.75}
-              >
-                <View style={styles.storyAvatarWrap}>
-                  <Avatar
-                    uri={match.createdByUserId?.avatar}
-                    name={teamA}
-                    size={66}
-                    showRing={isLive || match.status === 'break' || match.status === 'waiting'}
-                    ringColor={isLive || match.status === 'waiting' ? undefined : colors.border}
-                  />
-                  {isLive && (
-                    <View style={[styles.storyLiveTag, { backgroundColor: colors.danger, borderColor: colors.background }]}>
-                      <Text style={styles.storyLiveTagText}>LIVE</Text>
-                    </View>
-                  )}
-                </View>
-                <Text style={styles.storyLabel} numberOfLines={1}>
-                  {label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-
-        {/* Feed Posts */}
-        {loading && matches.length === 0 ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={colors.textSecondary} />
-          </View>
-        ) : matches.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <Ionicons name="radio-outline" size={44} color={colors.textTertiary} />
-            <Text style={styles.emptyTitle}>No matches in your feed yet</Text>
-            <Text style={styles.emptySub}>
-              Start a quick match or follow players to see live ball-by-ball updates here.
-            </Text>
-            <TouchableOpacity
-              style={[styles.emptyCta, { backgroundColor: colors.primary }]}
-              onPress={() => navigation.navigate(SCREENS.CREATE)}
-            >
-              <Text style={styles.emptyCtaText}>Create a Match</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          matches.map((match, index) => (
-            <MatchFeedCard
-              key={match.matchId || match._id || index}
-              match={match}
-              onPressMatch={handlePressMatch}
-              onPressHost={handlePressHost}
-              onToggleLike={handleToggleLike}
-              onToggleBookmark={handleToggleBookmark}
-              onOpenComments={(m) => setCommentMatch(m)}
-              onOpenOptions={(m) => setOptionsMatch(m)}
-              onPressStory={(m) => {
-                const idx = storyMatches.findIndex((s) => s.matchId === m.matchId);
-                setStoryViewer({ visible: true, index: idx >= 0 ? idx : 0 });
-              }}
+            }
+          >
+            <ErrorState
+              title="Unable to load feed"
+              message={error}
+              onRetry={() => fetchMatches(1)}
             />
-          ))
+          </ScrollView>
+        ) : (
+          <FlatList
+            data={loading && matches.length === 0 ? [] : displayedMatches}
+            keyExtractor={(item, index) => item.matchId || item._id || String(index)}
+            renderItem={renderMatchItem}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={renderEmptyComponent}
+            ListFooterComponent={
+              loadingMore ? (
+                <View style={styles.footerLoader}>
+                  <ActivityIndicator size="small" color={colors.textSecondary} />
+                </View>
+              ) : null
+            }
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            onEndReached={handleLoadMore}
+            onEndReachedThreshold={0.4}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => fetchMatches(1, { refresh: true })}
+                tintColor={colors.textSecondary}
+              />
+            }
+          />
         )}
-      </ScrollView>
+      </ResponsiveShell>
 
       {/* Full-Screen Story Viewer */}
       <StoryViewerModal
@@ -403,6 +648,7 @@ function HomeScreen() {
         onToggleBookmark={handleToggleBookmark}
         onRequestScorer={handleRequestScorer}
         onDeleteMatch={handleDeleteMatch}
+        onBlocked={handleBlockedUser}
       />
     </View>
   );
@@ -430,11 +676,13 @@ function createStyles(colors) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    scroll: {
-      flex: 1,
-    },
-    scrollContent: {
+    listContent: {
       paddingBottom: 24,
+      flexGrow: 1,
+    },
+    errorScrollContent: {
+      flexGrow: 1,
+      justifyContent: 'center',
     },
     storiesRailContainer: {
       borderBottomWidth: StyleSheet.hairlineWidth,
@@ -494,41 +742,39 @@ function createStyles(colors) {
       textAlign: 'center',
       maxWidth: 68,
     },
-    centerBox: {
-      paddingVertical: 64,
+    feedFilterBar: {
+      flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.hairline,
+      backgroundColor: colors.background,
     },
-    emptyBox: {
-      paddingHorizontal: 32,
-      paddingVertical: 64,
-      alignItems: 'center',
-      gap: 10,
-    },
-    emptyTitle: {
-      fontSize: 17,
-      fontWeight: '700',
-      color: colors.textPrimary,
-      textAlign: 'center',
-    },
-    emptySub: {
-      fontSize: 13.5,
-      color: colors.textSecondary,
-      textAlign: 'center',
-      lineHeight: 19,
-    },
-    emptyCta: {
-      marginTop: 8,
-      paddingHorizontal: 20,
-      height: 38,
+    filterPill: {
+      height: 30,
+      paddingHorizontal: 14,
       borderRadius: 8,
+      backgroundColor: colors.chipBg,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    emptyCtaText: {
-      color: '#FFFFFF',
-      fontSize: 14,
+    filterPillActive: {
+      backgroundColor: colors.chipActiveBg,
+    },
+    filterPillText: {
+      fontSize: 13,
       fontWeight: '600',
+      color: colors.chipText,
+    },
+    filterPillTextActive: {
+      color: colors.chipActiveText,
+    },
+    footerLoader: {
+      paddingVertical: 18,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
   });
 }

@@ -1,12 +1,12 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   SectionList,
+  ScrollView,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
   RefreshControl,
   StatusBar,
 } from 'react-native';
@@ -15,57 +15,139 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useTheme } from '~/hooks/useTheme';
 import Header from '~/components/Header';
 import Avatar from '~/components/Avatar';
+import ResponsiveShell from '~/components/ResponsiveShell';
+import { ErrorState, EmptyState, RestrictedState } from '~/components/StateViews';
+import { showToast } from '~/components/Toast';
+import { showAlert } from '~/utils/dialog';
 import { SCREENS } from '~/constants';
 import { selectIsLoggedIn } from '~/store/authSlice';
 import { formatRelativeTime } from '~/utils/helpers';
+import { triggerLightHaptic } from '~/utils/haptics';
 import {
   fetchNotificationsThunk,
-  markNotificationReadThunk,
+  markAllNotificationsReadThunk,
   handleNotificationActionThunk,
 } from '~/store/notificationSlice';
 
 /**
+ * Extract readable match code (e.g. MATCH-1234) from notification metadata or populated matchId.
+ */
+function getMatchCode(item) {
+  const metaMatch = item?.meta?.matchId;
+  if (typeof metaMatch === 'string' && metaMatch.trim()) {
+    return metaMatch.trim();
+  }
+  if (metaMatch && typeof metaMatch === 'object' && typeof metaMatch.matchId === 'string') {
+    return metaMatch.matchId.trim();
+  }
+  const populated = item?.matchId;
+  if (populated && typeof populated === 'object' && typeof populated.matchId === 'string') {
+    return populated.matchId.trim();
+  }
+  return null;
+}
+
+/**
  * NotificationScreen — Modern Instagram Activity screen
- * Grouped into Today / This Week / Earlier flat edge-to-edge rows with inline action pills.
+ * Grouped into Today / This Week / Earlier flat edge-to-edge rows inside ResponsiveShell.
  */
 function NotificationScreen({ navigation }) {
   const { colors, isDark } = useTheme();
   const dispatch = useDispatch();
   const isLoggedIn = useSelector(selectIsLoggedIn);
-  const { notifications, isLoading } = useSelector((state) => state.notifications);
-  const [refreshing, setRefreshing] = useState(false);
+  const { notifications, unreadCount, isLoading, error } = useSelector(
+    (state) => state.notifications
+  );
 
+  const [refreshing, setRefreshing] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState(null);
+  const [fetchError, setFetchError] = useState(null);
+  const [clearedStaleError, setClearedStaleError] = useState(false);
+
+  const autoMarkedRef = useRef(false);
   const styles = useMemo(() => createStyles(colors), [colors]);
+
+  const loadNotifications = useCallback(
+    async ({ isRefresh = false } = {}) => {
+      if (!isLoggedIn) return;
+      if (isRefresh) {
+        setRefreshing(true);
+        autoMarkedRef.current = false;
+      }
+      setFetchError(null);
+
+      try {
+        const res = await dispatch(fetchNotificationsThunk());
+        if (fetchNotificationsThunk.rejected.match(res)) {
+          const message = res.payload || 'Could not load notifications.';
+          setClearedStaleError(false);
+          if (notifications.length === 0) {
+            setFetchError(message);
+          } else {
+            showToast(message, 'error');
+          }
+        } else {
+          setFetchError(null);
+          setClearedStaleError(true);
+        }
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    [dispatch, isLoggedIn, notifications.length]
+  );
 
   useEffect(() => {
     if (isLoggedIn) {
-      dispatch(fetchNotificationsThunk());
+      loadNotifications();
+    } else {
+      setFetchError(null);
+      autoMarkedRef.current = false;
     }
-  }, [dispatch, isLoggedIn]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoggedIn]);
 
   useEffect(() => {
-    if (!isLoggedIn) return;
-    const unreadIds = notifications.filter((n) => !n.read).map((n) => n._id);
-    if (unreadIds.length > 0) {
-      unreadIds.forEach((id) => {
-        dispatch(markNotificationReadThunk(id));
-      });
+    if (!isLoggedIn || isLoading) return;
+    const hasUnread = notifications.some((n) => !n.read);
+    if (hasUnread && !autoMarkedRef.current) {
+      autoMarkedRef.current = true;
+      dispatch(markAllNotificationsReadThunk());
+    } else if (!hasUnread) {
+      autoMarkedRef.current = false;
     }
-  }, [notifications.length, dispatch, isLoggedIn]);
+  }, [notifications, isLoading, dispatch, isLoggedIn]);
 
-  const onRefresh = async () => {
-    if (!isLoggedIn) return;
-    setRefreshing(true);
-    await dispatch(fetchNotificationsThunk());
-    setRefreshing(false);
+  const handleMarkAllRead = async () => {
+    if (!isLoggedIn || markingAll || unreadCount === 0) return;
+    triggerLightHaptic();
+    setMarkingAll(true);
+    try {
+      const res = await dispatch(markAllNotificationsReadThunk());
+      if (markAllNotificationsReadThunk.fulfilled.match(res)) {
+        showToast('All notifications marked as read', 'success');
+      } else {
+        showAlert('Error', res.payload || 'Could not mark notifications as read.');
+      }
+    } finally {
+      setMarkingAll(false);
+    }
   };
 
   const onAction = async (id, action) => {
-    const resultAction = await dispatch(handleNotificationActionThunk({ id, action }));
-    if (handleNotificationActionThunk.fulfilled.match(resultAction)) {
-      Alert.alert('Updated', `Request ${action}.`);
-    } else {
-      Alert.alert('Error', resultAction.payload || 'Action failed');
+    if (actionBusyId) return;
+    triggerLightHaptic();
+    setActionBusyId(id);
+    try {
+      const resultAction = await dispatch(handleNotificationActionThunk({ id, action }));
+      if (handleNotificationActionThunk.fulfilled.match(resultAction)) {
+        showToast(`Request ${action}.`, action === 'accepted' ? 'success' : 'info');
+      } else {
+        showAlert('Error', resultAction.payload || 'Action failed');
+      }
+    } finally {
+      setActionBusyId(null);
     }
   };
 
@@ -104,45 +186,97 @@ function NotificationScreen({ navigation }) {
         return { name: 'chatbubble', color: colors.primary };
       case 'follow':
         return { name: 'person-add', color: colors.primary };
+      case 'follow_request':
+        return { name: 'person-add-outline', color: colors.primary };
       case 'player_invite':
         return { name: 'mail-unread', color: colors.primary };
+      case 'invite_response':
+        return { name: 'checkmark-circle-outline', color: colors.success };
       case 'scorer_request':
         return { name: 'create', color: colors.primary };
+      case 'scorer_response':
+        return { name: 'ribbon-outline', color: colors.primary };
       default:
         return { name: 'notifications', color: colors.textPrimary };
     }
   };
 
   const renderItem = ({ item }) => {
+    const isFollowRequest = item.type === 'follow_request';
     const isActionable =
-      (item.type === 'player_invite' || item.type === 'scorer_request') && item.status === 'pending';
+      (item.type === 'player_invite' ||
+        item.type === 'scorer_request' ||
+        (isFollowRequest && Boolean(item.meta?.requestId))) &&
+      item.status === 'pending';
+
     const iconMeta = getIconForType(item.type);
     const actorAvatar = item.meta?.actorAvatar || null;
     const actorName = item.meta?.actorName || item.title;
-    const matchCode = item.meta?.matchId;
+    const actorId =
+      item.meta?.actorId ||
+      item.meta?.requesterId ||
+      item.meta?.responderId ||
+      item.meta?.creatorId ||
+      null;
+    const matchCode = getMatchCode(item);
+    const isBusy = actionBusyId === item._id;
+
+    const canNavigate = Boolean(
+      matchCode || isFollowRequest || ((item.type === 'follow' || actorId) && actorId)
+    );
+
+    const handleAvatarPress = () => {
+      if (!actorId) return;
+      triggerLightHaptic();
+      navigation.navigate(SCREENS.USER_PROFILE, {
+        userId: actorId,
+        name: item.meta?.actorName,
+        avatar: item.meta?.actorAvatar,
+      });
+    };
 
     const handleRowPress = () => {
-      if (matchCode && typeof matchCode === 'string') {
+      if (matchCode) {
         navigation.navigate(SCREENS.LIVE_MATCH, { matchId: matchCode });
-      } else if (item.type === 'follow' && item.meta?.actorId) {
+      } else if (isFollowRequest) {
+        if (item.status === 'pending' || !actorId) {
+          navigation.navigate(SCREENS.PRIVACY_SECURITY);
+        } else {
+          navigation.navigate(SCREENS.USER_PROFILE, {
+            userId: actorId,
+            name: item.meta?.actorName,
+            avatar: item.meta?.actorAvatar,
+          });
+        }
+      } else if (actorId) {
         navigation.navigate(SCREENS.USER_PROFILE, {
-          userId: item.meta.actorId,
-          name: item.meta.actorName,
-          avatar: item.meta.actorAvatar,
+          userId: actorId,
+          name: item.meta?.actorName,
+          avatar: item.meta?.actorAvatar,
         });
       }
     };
 
     return (
       <TouchableOpacity
-        style={styles.row}
+        style={[styles.row, !item.read && styles.unreadRow]}
         activeOpacity={0.75}
         onPress={handleRowPress}
-        disabled={!matchCode && !(item.type === 'follow' && item.meta?.actorId)}
+        disabled={!canNavigate}
+        accessibilityRole={canNavigate ? 'button' : undefined}
+        accessibilityLabel={`${item.title}. ${item.message}`}
       >
         {/* Left Avatar / Activity Icon */}
         {actorAvatar ? (
-          <Avatar uri={actorAvatar} name={actorName} size={44} />
+          <TouchableOpacity
+            onPress={handleAvatarPress}
+            disabled={!actorId}
+            activeOpacity={0.75}
+            accessibilityRole={actorId ? 'button' : undefined}
+            accessibilityLabel={actorId ? `View ${actorName} profile` : undefined}
+          >
+            <Avatar uri={actorAvatar} name={actorName} size={44} />
+          </TouchableOpacity>
         ) : (
           <View style={styles.iconCircle}>
             <Ionicons name={iconMeta.name} size={20} color={iconMeta.color} />
@@ -175,12 +309,24 @@ function NotificationScreen({ navigation }) {
             <TouchableOpacity
               style={[styles.pillActionBtn, { backgroundColor: colors.primary }]}
               onPress={() => onAction(item._id, 'accepted')}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel="Accept request"
+              accessibilityState={{ disabled: isBusy }}
             >
-              <Text style={styles.acceptText}>Accept</Text>
+              {isBusy ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.acceptText}>Accept</Text>
+              )}
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.pillActionBtn, { backgroundColor: colors.chipBg }]}
               onPress={() => onAction(item._id, 'rejected')}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel="Decline request"
+              accessibilityState={{ disabled: isBusy }}
             >
               <Text style={[styles.declineText, { color: colors.textPrimary }]}>Decline</Text>
             </TouchableOpacity>
@@ -189,48 +335,105 @@ function NotificationScreen({ navigation }) {
           <View style={styles.matchThumb}>
             <Text style={styles.matchThumbText}>MATCH</Text>
           </View>
+        ) : !item.read ? (
+          <View style={[styles.unreadDot, { backgroundColor: colors.primary }]} />
         ) : null}
       </TouchableOpacity>
     );
   };
 
+  const displayError = fetchError || (!clearedStaleError ? error : null);
+
   return (
     <View style={styles.screen}>
-      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
-      <Header title="Notifications" showBack alignLeft titleStyle={styles.headerTitle} />
-
-      {isLoading && !refreshing && notifications.length === 0 ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator size="small" color={colors.textSecondary} />
-        </View>
-      ) : (
-        <SectionList
-          sections={sections}
-          keyExtractor={(item) => item._id}
-          renderItem={renderItem}
-          renderSectionHeader={({ section: { title } }) => (
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>{title}</Text>
-            </View>
-          )}
-          stickySectionHeadersEnabled={false}
-          contentContainerStyle={styles.listContent}
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.textSecondary} />
-          }
-          ListEmptyComponent={
-            <View style={styles.emptyBox}>
-              <View style={styles.emptyIconRing}>
-                <Ionicons name="heart-outline" size={32} color={colors.textPrimary} />
-              </View>
-              <Text style={styles.emptyTitle}>Activity on your matches</Text>
-              <Text style={styles.emptySub}>
-                When players invite you, request scoring access, like, comment, or follow you, it appears here.
+      <StatusBar
+        barStyle={isDark ? 'light-content' : 'dark-content'}
+        backgroundColor={colors.background}
+      />
+      <Header
+        title="Notifications"
+        showBack
+        alignLeft
+        titleStyle={styles.headerTitle}
+        rightComponent={
+          isLoggedIn && unreadCount > 0 ? (
+            <TouchableOpacity
+              style={styles.markAllBtn}
+              onPress={handleMarkAllRead}
+              disabled={markingAll}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Mark all read"
+            >
+              <Text style={[styles.markAllText, { color: colors.textLink || colors.primary }]}>
+                {markingAll ? 'Marking...' : 'Mark all read'}
               </Text>
-            </View>
-          }
-        />
-      )}
+            </TouchableOpacity>
+          ) : null
+        }
+      />
+
+      <ResponsiveShell maxWidth={620}>
+        {!isLoggedIn ? (
+          <View style={styles.stateWrap}>
+            <RestrictedState
+              icon="heart-outline"
+              title="Sign in to view activity"
+              message="Sign in to receive match invitations, scorer requests, likes, comments, and follow updates."
+              actionLabel="Sign in"
+              onAction={() => navigation.navigate(SCREENS.PROFILE)}
+            />
+          </View>
+        ) : isLoading && !refreshing && notifications.length === 0 ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="small" color={colors.textSecondary} />
+          </View>
+        ) : displayError && notifications.length === 0 ? (
+          <ScrollView
+            contentContainerStyle={styles.stateScroll}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => loadNotifications({ isRefresh: true })}
+                tintColor={colors.textSecondary}
+              />
+            }
+          >
+            <ErrorState
+              title="Unable to load notifications"
+              message={displayError}
+              onRetry={() => loadNotifications()}
+            />
+          </ScrollView>
+        ) : (
+          <SectionList
+            sections={sections}
+            keyExtractor={(item) => item._id}
+            renderItem={renderItem}
+            renderSectionHeader={({ section: { title } }) => (
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>{title}</Text>
+              </View>
+            )}
+            stickySectionHeadersEnabled={false}
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => loadNotifications({ isRefresh: true })}
+                tintColor={colors.textSecondary}
+              />
+            }
+            ListEmptyComponent={
+              <EmptyState
+                icon="heart-outline"
+                title="Activity on your matches"
+                message="When players invite you, request scoring access, like, comment, or follow you, it appears here."
+              />
+            }
+          />
+        )}
+      </ResponsiveShell>
     </View>
   );
 }
@@ -244,6 +447,23 @@ function createStyles(colors) {
     headerTitle: {
       fontSize: 20,
       fontWeight: '700',
+    },
+    markAllBtn: {
+      paddingVertical: 4,
+      paddingHorizontal: 6,
+    },
+    markAllText: {
+      fontSize: 13.5,
+      fontWeight: '600',
+    },
+    stateWrap: {
+      flex: 1,
+      justifyContent: 'center',
+      padding: 20,
+    },
+    stateScroll: {
+      flexGrow: 1,
+      justifyContent: 'center',
     },
     centerBox: {
       flex: 1,
@@ -270,6 +490,9 @@ function createStyles(colors) {
       paddingHorizontal: 16,
       paddingVertical: 10,
       gap: 12,
+    },
+    unreadRow: {
+      backgroundColor: colors.surfaceElevated,
     },
     iconCircle: {
       width: 44,
@@ -338,34 +561,10 @@ function createStyles(colors) {
       fontWeight: '700',
       color: colors.textSecondary,
     },
-    emptyBox: {
-      flex: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 36,
-      paddingTop: 100,
-      gap: 8,
-    },
-    emptyIconRing: {
-      width: 68,
-      height: 68,
-      borderRadius: 34,
-      borderWidth: 1.5,
-      borderColor: colors.textPrimary,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 6,
-    },
-    emptyTitle: {
-      fontSize: 17,
-      fontWeight: '700',
-      color: colors.textPrimary,
-    },
-    emptySub: {
-      fontSize: 13.5,
-      color: colors.textSecondary,
-      textAlign: 'center',
-      lineHeight: 19,
+    unreadDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
     },
   });
 }

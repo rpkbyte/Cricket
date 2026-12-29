@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,9 +9,8 @@ import {
   TextInput,
   ActivityIndicator,
   RefreshControl,
-  Dimensions,
   ScrollView,
-  Alert,
+  useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
@@ -24,13 +23,16 @@ import { SCREENS } from '~/constants';
 import { selectUser, selectIsLoggedIn } from '~/store/authSlice';
 import Avatar from '~/components/Avatar';
 import MatchOptionsSheetModal from '~/components/MatchOptionsSheetModal';
+import ResponsiveShell from '~/components/ResponsiveShell';
+import { GridSkeleton, ErrorState, EmptyState } from '~/components/StateViews';
+import { showToast } from '~/components/Toast';
+import { showAlert, showConfirm } from '~/utils/dialog';
 import { toHandle } from '~/utils/helpers';
 import { triggerLightHaptic } from '~/utils/haptics';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const DESKTOP_BREAKPOINT = 768;
+const EXPLORE_MAX_WIDTH = 935;
 const GRID_GAP = 1.5;
-const TILE_WIDTH = (SCREEN_WIDTH - GRID_GAP * 2) / 3;
-const TILE_HEIGHT = Math.round(TILE_WIDTH * 1.28); // modern Instagram 3:4 grid tile
 
 const CATEGORY_CHIPS = [
   { id: 'all', label: 'All' },
@@ -45,15 +47,23 @@ const CATEGORY_CHIPS = [
 
 /**
  * HistoryScreen (Tab 2 — Explore / Search)
- * Instagram Explore pattern: sticky 36px rounded search bar, category chips,
- * tight 3-column 3:4 grid (1.5px gap) for matches, and real player search/follow directory.
+ * Instagram Explore pattern inside ResponsiveShell (maxWidth 935):
+ * sticky rounded search bar, category chips, dynamic 3-column 3:4 grid,
+ * and player search/follow directory.
  */
 function HistoryScreen() {
   const { colors, isDark } = useTheme();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const currentUser = useSelector(selectUser);
   const isLoggedIn = useSelector(selectIsLoggedIn);
+
+  const isWide = windowWidth >= DESKTOP_BREAKPOINT;
+  const containerWidth = Math.min(windowWidth, EXPLORE_MAX_WIDTH);
+  const availableGridWidth = isWide ? Math.max(0, containerWidth - 2) : containerWidth;
+  const tileWidth = Math.floor((availableGridWidth - GRID_GAP * 2) / 3);
+  const tileHeight = Math.round(tileWidth * 1.28);
 
   const styles = useMemo(() => createStyles(colors, insets), [colors, insets]);
 
@@ -65,28 +75,73 @@ function HistoryScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [playersLoading, setPlayersLoading] = useState(false);
+  const [matchesError, setMatchesError] = useState(null);
+  const [playersError, setPlayersError] = useState(null);
   const [optionsMatch, setOptionsMatch] = useState(null);
+
+  const hasMatchesRef = useRef(false);
+  hasMatchesRef.current = myMatches.length > 0 || publicMatches.length > 0;
+
+  const promptSignIn = useCallback(
+    (message) => {
+      showConfirm({
+        title: 'Sign in required',
+        message,
+        confirmText: 'Sign in',
+        cancelText: 'Cancel',
+        onConfirm: () => navigation.navigate(SCREENS.PROFILE),
+      });
+    },
+    [navigation]
+  );
 
   const fetchAllMatches = useCallback(
     async (showLoader = true) => {
       if (showLoader) setIsLoading(true);
+      setMatchesError(null);
       try {
-        const requests = [matchApi.getMatches({ limit: 45 })];
         if (isLoggedIn) {
-          requests.push(userApi.getMatchHistory());
-        }
-        const [publicRes, historyRes] = await Promise.all(requests);
+          const [publicResult, historyResult] = await Promise.allSettled([
+            matchApi.getMatches({ limit: 45 }),
+            userApi.getMatchHistory(),
+          ]);
 
-        if (publicRes?.success) {
-          setPublicMatches(publicRes.data?.matches || []);
-        }
-        if (historyRes?.success) {
-          setMyMatches(historyRes.data || []);
-        } else if (!isLoggedIn) {
+          const publicOk =
+            publicResult.status === 'fulfilled' && publicResult.value?.success;
+          const historyOk =
+            historyResult.status === 'fulfilled' && historyResult.value?.success;
+
+          if (publicOk) {
+            setPublicMatches(publicResult.value.data?.matches || []);
+          }
+          if (historyOk) {
+            setMyMatches(historyResult.value.data || []);
+          }
+
+          if (!publicOk && !historyOk) {
+            const errMsg =
+              publicResult.reason?.message ||
+              historyResult.reason?.message ||
+              publicResult.value?.message ||
+              'Could not load matches.';
+            throw new Error(errMsg);
+          }
+        } else {
+          const publicRes = await matchApi.getMatches({ limit: 45 });
+          if (publicRes && publicRes.success === false) {
+            throw new Error(publicRes.message || 'Could not load matches.');
+          }
+          setPublicMatches(publicRes?.data?.matches || []);
           setMyMatches([]);
         }
       } catch (err) {
-        console.warn('[Explore] Error fetching matches:', err?.message);
+        const message = err?.message || 'Could not load matches. Please try again.';
+        console.warn('[Explore] Error fetching matches:', message);
+        if (!hasMatchesRef.current) {
+          setMatchesError(message);
+        } else {
+          showToast(message, 'error');
+        }
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -97,13 +152,17 @@ function HistoryScreen() {
 
   const fetchPlayers = useCallback(async (q = '') => {
     setPlayersLoading(true);
+    setPlayersError(null);
     try {
       const res = await playerApi.explorePlayers(q);
-      if (res?.success) {
-        setPlayers(res.data || []);
+      if (res && res.success === false) {
+        throw new Error(res.message || 'Could not load players.');
       }
+      setPlayers(res?.data || []);
     } catch (err) {
-      console.warn('[Explore] Error fetching players:', err?.message);
+      const message = err?.message || 'Could not load players. Please try again.';
+      console.warn('[Explore] Error fetching players:', message);
+      setPlayersError(message);
     } finally {
       setPlayersLoading(false);
     }
@@ -135,60 +194,123 @@ function HistoryScreen() {
 
   const handleToggleFollow = async (targetUserId) => {
     if (!isLoggedIn) {
-      Alert.alert('Sign in required', 'Sign in on the Profile tab to follow players.');
+      promptSignIn('Sign in on the Profile tab to follow players.');
       return;
     }
+    triggerLightHaptic();
     try {
       const res = await userApi.toggleFollow(targetUserId);
       if (res?.success) {
+        const following = Boolean(res.data?.following);
+        const requested = Boolean(res.data?.requested);
         setPlayers((prev) =>
           prev.map((p) => {
             const uid = p.userId?._id || p.userId;
             if (uid?.toString() !== targetUserId.toString()) return p;
             return {
               ...p,
-              isFollowing: res.data.following,
-              followersCount: res.data.followersCount,
+              isFollowing: following,
+              hasRequestedFollow: requested,
+              followersCount: res.data?.followersCount ?? p.followersCount,
             };
           })
         );
+        if (requested) {
+          showToast('Follow request sent', 'success');
+        }
       }
     } catch (err) {
-      Alert.alert('Error', err?.message || 'Could not update follow status');
+      showAlert('Error', err?.message || 'Could not update follow status');
     }
   };
 
-  const handleDeleteMatch = (match) => {
-    Alert.alert('Delete Match', `Delete ${match.matchId}?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            const res = await matchApi.deleteMatch(match.matchId);
-            if (res?.success) {
-              fetchAllMatches(false);
-            }
-          } catch (err) {
-            Alert.alert('Error', err?.message || 'Could not delete match');
+  const handleToggleBookmark = useCallback(
+    async (match) => {
+      if (!isLoggedIn) {
+        promptSignIn('Sign in on the Profile tab to save matches.');
+        return;
+      }
+      try {
+        const res = await matchApi.toggleBookmark(match.matchId);
+        if (res?.success) {
+          const applyBookmark = (list) =>
+            list.map((m) =>
+              m.matchId === match.matchId
+                ? {
+                    ...m,
+                    social: {
+                      ...(m.social || {}),
+                      isBookmarked: res.data.bookmarked,
+                      bookmarksCount: res.data.bookmarksCount,
+                    },
+                  }
+                : m
+            );
+          setMyMatches(applyBookmark);
+          setPublicMatches(applyBookmark);
+          showToast(res.data.bookmarked ? 'Match saved' : 'Removed from saved');
+        }
+      } catch (err) {
+        showToast(err?.message || 'Could not update saved match', 'error');
+      }
+    },
+    [isLoggedIn, promptSignIn]
+  );
+
+  const handleDeleteMatch = useCallback((match) => {
+    showConfirm({
+      title: 'Delete Match',
+      message: `Delete ${match.teams?.[0]?.name || 'Team A'} vs ${match.teams?.[1]?.name || 'Team B'} (${match.matchId})?`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          const res = await matchApi.deleteMatch(match.matchId);
+          if (res?.success) {
+            setMyMatches((prev) => prev.filter((m) => m.matchId !== match.matchId));
+            setPublicMatches((prev) => prev.filter((m) => m.matchId !== match.matchId));
+            showToast('Match deleted', 'success');
           }
-        },
+        } catch (err) {
+          showAlert('Error', err?.message || 'Could not delete match');
+        }
       },
-    ]);
-  };
+    });
+  }, []);
 
-  const handleRequestScorer = async (match) => {
-    try {
-      const res = await matchApi.requestScorer(match.matchId);
-      if (res?.success) {
-        Alert.alert('Success', 'Scorer request sent to the match owner.');
-        fetchAllMatches(false);
+  const handleRequestScorer = useCallback(
+    async (match) => {
+      if (!isLoggedIn) {
+        promptSignIn('Please sign in to request scorer access.');
+        return;
       }
-    } catch (err) {
-      Alert.alert('Error', err?.message || 'Failed to send scorer request');
-    }
-  };
+      try {
+        const res = await matchApi.requestScorer(match.matchId);
+        if (res?.success) {
+          showToast('Scorer request sent to the match owner.', 'success');
+          fetchAllMatches(false);
+        }
+      } catch (err) {
+        showAlert('Error', err?.message || 'Failed to send scorer request');
+      }
+    },
+    [isLoggedIn, promptSignIn, fetchAllMatches]
+  );
+
+  const handleBlockedUser = useCallback((blockedUserId) => {
+    if (!blockedUserId) return;
+    const blockedIdStr = blockedUserId.toString();
+    const excludeBlocked = (list) =>
+      list.filter(
+        (m) => (m.createdByUserId?._id || m.createdByUserId)?.toString() !== blockedIdStr
+      );
+    setMyMatches(excludeBlocked);
+    setPublicMatches(excludeBlocked);
+    setPlayers((prev) =>
+      prev.filter((p) => (p.userId?._id || p.userId)?.toString() !== blockedIdStr)
+    );
+  }, []);
 
   const filteredMatches = useMemo(() => {
     const map = new Map();
@@ -246,11 +368,17 @@ function HistoryScreen() {
     const runs = item.score?.runs ?? 0;
     const wickets = item.score?.wickets ?? 0;
     const overs = `${item.score?.overs ?? 0}.${item.score?.balls ?? 0}`;
+    const scoreSummary =
+      isLive || isCompleted || item.status === 'break'
+        ? `${runs} for ${wickets} in ${overs} overs`
+        : 'waiting to start';
 
     return (
       <TouchableOpacity
-        style={styles.gridTile}
+        style={[styles.gridTile, { width: tileWidth, height: tileHeight }]}
         activeOpacity={0.82}
+        accessibilityRole="button"
+        accessibilityLabel={`${teamA} versus ${teamB}, ${scoreSummary}`}
         onPress={() => {
           triggerLightHaptic();
           navigation.navigate(SCREENS.LIVE_MATCH, { matchId: item.matchId });
@@ -298,14 +426,19 @@ function HistoryScreen() {
 
   const renderPlayerRow = ({ item }) => {
     const uid = item.userId?._id || item.userId;
-    const name = item.userId?.name || item.displayName;
+    const name = item.userId?.name || item.displayName || 'Player';
     const avatar = item.userId?.avatar || null;
     const isMe = currentUser?._id && uid?.toString() === currentUser._id.toString();
+    const isFollowing = Boolean(item.isFollowing);
+    const isRequested = Boolean(item.hasRequestedFollow);
+    const followLabel = isFollowing ? 'Following' : isRequested ? 'Requested' : 'Follow';
 
     return (
       <TouchableOpacity
         style={styles.playerRow}
         activeOpacity={0.75}
+        accessibilityRole="button"
+        accessibilityLabel={`View ${name} profile`}
         onPress={() => {
           if (isMe) {
             navigation.navigate(SCREENS.PROFILE);
@@ -330,17 +463,20 @@ function HistoryScreen() {
           <TouchableOpacity
             style={[
               styles.followBtn,
-              item.isFollowing ? styles.followingBtn : styles.followPrimaryBtn,
+              isFollowing || isRequested ? styles.followingBtn : styles.followPrimaryBtn,
             ]}
             onPress={() => handleToggleFollow(uid)}
+            accessibilityRole="button"
+            accessibilityLabel={`${followLabel} ${name}`}
+            accessibilityState={{ selected: isFollowing || isRequested }}
           >
             <Text
               style={[
                 styles.followBtnText,
-                { color: item.isFollowing ? colors.textPrimary : '#FFFFFF' },
+                { color: isFollowing || isRequested ? colors.textPrimary : '#FFFFFF' },
               ]}
             >
-              {item.isFollowing ? 'Following' : 'Follow'}
+              {followLabel}
             </Text>
           </TouchableOpacity>
         )}
@@ -357,70 +493,152 @@ function HistoryScreen() {
         backgroundColor={colors.background}
       />
 
-      {/* Sticky Search Header + Category Chips */}
-      <View style={styles.stickyHeader}>
-        <View style={styles.searchPill}>
-          <Ionicons name="search" size={18} color={colors.textSecondary} />
-          <TextInput
-            style={styles.searchInput}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Search matches, teams, players"
-            placeholderTextColor={colors.textSecondary}
-            returnKeyType="search"
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={18} color={colors.textSecondary} />
-            </TouchableOpacity>
-          )}
+      <ResponsiveShell maxWidth={EXPLORE_MAX_WIDTH}>
+        {/* Sticky Search Header + Category Chips */}
+        <View style={styles.stickyHeader}>
+          <View style={styles.searchPill}>
+            <Ionicons name="search" size={18} color={colors.textSecondary} />
+            <TextInput
+              nativeID="explore-search-input"
+              style={styles.searchInput}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search matches, teams, players"
+              placeholderTextColor={colors.textSecondary}
+              returnKeyType="search"
+              accessibilityLabel="Search matches, teams, and players"
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity
+                onPress={() => setSearchQuery('')}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+              >
+                <Ionicons name="close-circle" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipsScroll}
+          >
+            {CATEGORY_CHIPS.map((chip) => {
+              const active = activeCategory === chip.id;
+              return (
+                <TouchableOpacity
+                  key={chip.id}
+                  style={[
+                    styles.chip,
+                    active && { backgroundColor: colors.chipActiveBg },
+                  ]}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    setActiveCategory(chip.id);
+                  }}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={chip.label}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      active && { color: colors.chipActiveText },
+                    ]}
+                  >
+                    {chip.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
         </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipsScroll}
-        >
-          {CATEGORY_CHIPS.map((chip) => {
-            const active = activeCategory === chip.id;
-            return (
-              <TouchableOpacity
-                key={chip.id}
-                style={[
-                  styles.chip,
-                  active && { backgroundColor: colors.chipActiveBg },
-                ]}
-                onPress={() => {
-                  triggerLightHaptic();
-                  setActiveCategory(chip.id);
-                }}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    active && { color: colors.chipActiveText },
-                  ]}
-                >
-                  {chip.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      {/* Body */}
-      {isPlayersTab ? (
-        playersLoading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="small" color={colors.textSecondary} />
-          </View>
+        {/* Body */}
+        {isPlayersTab ? (
+          playersLoading && !isRefreshing ? (
+            <View style={styles.centerBox}>
+              <ActivityIndicator size="small" color={colors.textSecondary} />
+            </View>
+          ) : playersError ? (
+            <ScrollView
+              contentContainerStyle={styles.stateScroll}
+              refreshControl={
+                <RefreshControl
+                  refreshing={isRefreshing}
+                  onRefresh={handleRefresh}
+                  tintColor={colors.textSecondary}
+                />
+              }
+            >
+              <ErrorState
+                title="Unable to load players"
+                message={playersError}
+                onRetry={() => fetchPlayers(searchQuery.trim())}
+              />
+            </ScrollView>
+          ) : (
+            <FlatList
+              key="players-list"
+              data={players}
+              keyExtractor={(item, idx) => item._id || String(idx)}
+              renderItem={renderPlayerRow}
+              contentContainerStyle={styles.playersListContent}
+              refreshControl={
+                <RefreshControl
+                  refreshing={isRefreshing}
+                  onRefresh={handleRefresh}
+                  tintColor={colors.textSecondary}
+                />
+              }
+              ListEmptyComponent={
+                <EmptyState
+                  icon="people-outline"
+                  title="No players found"
+                  message={
+                    searchQuery.trim()
+                      ? 'Try searching a different player name.'
+                      : 'No discoverable players yet.'
+                  }
+                  actionLabel={searchQuery.trim() ? 'Clear Search' : undefined}
+                  onAction={searchQuery.trim() ? () => setSearchQuery('') : undefined}
+                />
+              }
+            />
+          )
+        ) : isLoading && !isRefreshing && filteredMatches.length === 0 ? (
+          <ScrollView contentContainerStyle={styles.gridContent} showsVerticalScrollIndicator={false}>
+            <GridSkeleton count={12} />
+          </ScrollView>
+        ) : matchesError && filteredMatches.length === 0 ? (
+          <ScrollView
+            contentContainerStyle={styles.stateScroll}
+            refreshControl={
+              <RefreshControl
+                refreshing={isRefreshing}
+                onRefresh={handleRefresh}
+                tintColor={colors.textSecondary}
+              />
+            }
+          >
+            <ErrorState
+              title="Unable to load explore"
+              message={matchesError}
+              onRetry={() => fetchAllMatches(true)}
+            />
+          </ScrollView>
         ) : (
           <FlatList
-            key="players-list"
-            data={players}
-            keyExtractor={(item, idx) => item._id || String(idx)}
-            renderItem={renderPlayerRow}
+            key="explore-grid-3col"
+            data={filteredMatches}
+            numColumns={3}
+            keyExtractor={(item, index) => item.matchId || item._id || String(index)}
+            renderItem={renderGridTile}
+            columnWrapperStyle={styles.gridRow}
+            contentContainerStyle={styles.gridContent}
+            showsVerticalScrollIndicator={false}
             refreshControl={
               <RefreshControl
                 refreshing={isRefreshing}
@@ -429,46 +647,32 @@ function HistoryScreen() {
               />
             }
             ListEmptyComponent={
-              <View style={styles.emptyBox}>
-                <Ionicons name="people-outline" size={40} color={colors.textTertiary} />
-                <Text style={styles.emptyTitle}>No players found</Text>
-                <Text style={styles.emptySub}>Try searching a different player name.</Text>
-              </View>
+              <EmptyState
+                icon="search-outline"
+                title="No matching matches"
+                message={
+                  searchQuery.trim() || activeCategory !== 'all'
+                    ? 'Try another category chip or clear your search.'
+                    : 'Create a new match to get started.'
+                }
+                actionLabel={
+                  searchQuery.trim() || activeCategory !== 'all'
+                    ? 'Reset Filters'
+                    : 'Create a Match'
+                }
+                onAction={() => {
+                  if (searchQuery.trim() || activeCategory !== 'all') {
+                    setSearchQuery('');
+                    setActiveCategory('all');
+                  } else {
+                    navigation.navigate(SCREENS.CREATE);
+                  }
+                }}
+              />
             }
           />
-        )
-      ) : isLoading && !isRefreshing ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator size="small" color={colors.textSecondary} />
-        </View>
-      ) : (
-        <FlatList
-          key="explore-grid-3col"
-          data={filteredMatches}
-          numColumns={3}
-          keyExtractor={(item, index) => item.matchId || item._id || String(index)}
-          renderItem={renderGridTile}
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={isRefreshing}
-              onRefresh={handleRefresh}
-              tintColor={colors.textSecondary}
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.emptyBox}>
-              <Ionicons name="search-outline" size={40} color={colors.textTertiary} />
-              <Text style={styles.emptyTitle}>No matching matches</Text>
-              <Text style={styles.emptySub}>
-                Try another category chip or create a new match.
-              </Text>
-            </View>
-          }
-        />
-      )}
+        )}
+      </ResponsiveShell>
 
       <MatchOptionsSheetModal
         visible={!!optionsMatch}
@@ -476,8 +680,10 @@ function HistoryScreen() {
         currentUserId={currentUser?._id}
         onClose={() => setOptionsMatch(null)}
         onOpenMatch={(m) => navigation.navigate(SCREENS.LIVE_MATCH, { matchId: m.matchId })}
+        onToggleBookmark={handleToggleBookmark}
         onRequestScorer={handleRequestScorer}
         onDeleteMatch={handleDeleteMatch}
+        onBlocked={handleBlockedUser}
       />
     </View>
   );
@@ -535,7 +741,16 @@ function createStyles(colors, insets) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    stateScroll: {
+      flexGrow: 1,
+      justifyContent: 'center',
+    },
+    playersListContent: {
+      flexGrow: 1,
+      paddingBottom: 24,
+    },
     gridContent: {
+      flexGrow: 1,
       paddingBottom: 24,
     },
     gridRow: {
@@ -543,8 +758,6 @@ function createStyles(colors, insets) {
       marginBottom: GRID_GAP,
     },
     gridTile: {
-      width: TILE_WIDTH,
-      height: TILE_HEIGHT,
       backgroundColor: colors.surfaceElevated,
       padding: 8,
       justifyContent: 'space-between',
@@ -630,22 +843,6 @@ function createStyles(colors, insets) {
     followBtnText: {
       fontSize: 13,
       fontWeight: '600',
-    },
-    emptyBox: {
-      alignItems: 'center',
-      paddingHorizontal: 32,
-      paddingVertical: 72,
-      gap: 8,
-    },
-    emptyTitle: {
-      fontSize: 16,
-      fontWeight: '700',
-      color: colors.textPrimary,
-    },
-    emptySub: {
-      fontSize: 13.5,
-      color: colors.textSecondary,
-      textAlign: 'center',
     },
   });
 }

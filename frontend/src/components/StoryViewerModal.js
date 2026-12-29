@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -6,21 +6,19 @@ import {
   TouchableOpacity,
   StyleSheet,
   Animated,
-  Dimensions,
+  useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
 import Avatar from '~/components/Avatar';
 import { formatRelativeTime, toHandle } from '~/utils/helpers';
 import { triggerLightHaptic } from '~/utils/haptics';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const STORY_DURATION_MS = 5000;
 
 /**
  * StoryViewerModal — Full-screen Instagram Story viewer for live/recent matches.
- * Features segmented top progress bars, tap-left/tap-right navigation, and live match CTA.
+ * Features segmented top progress bars, tap-left/tap-right navigation, hold-to-pause, and live match CTA.
  */
 function StoryViewerModal({
   visible,
@@ -31,40 +29,71 @@ function StoryViewerModal({
   onToggleLike,
 }) {
   const insets = useSafeAreaInsets();
+  const { width: screenWidth } = useWindowDimensions();
   const [activeIndex, setActiveIndex] = useState(initialIndex);
   const progressAnim = useRef(new Animated.Value(0)).current;
   const animRef = useRef(null);
+  const isPausedRef = useRef(false);
+  const pausedProgressRef = useRef(0);
+  const pressInTimeRef = useRef(0);
+  const activeIndexRef = useRef(activeIndex);
+  const storiesLengthRef = useRef(stories.length);
+  const onCloseRef = useRef(onClose);
+
+  activeIndexRef.current = activeIndex;
+  storiesLengthRef.current = stories.length;
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (visible) {
       setActiveIndex(Math.min(initialIndex, Math.max(0, stories.length - 1)));
+    } else {
+      isPausedRef.current = false;
+      pausedProgressRef.current = 0;
+      animRef.current?.stop();
     }
   }, [visible, initialIndex, stories.length]);
 
-  useEffect(() => {
-    if (!visible || stories.length === 0) return undefined;
+  const startProgress = useCallback(
+    (fromValue = 0, durationMs = STORY_DURATION_MS) => {
+      animRef.current?.stop();
+      isPausedRef.current = false;
+      pausedProgressRef.current = fromValue;
+      progressAnim.setValue(fromValue);
+      const safeDuration = Math.max(50, durationMs);
 
-    progressAnim.setValue(0);
-    animRef.current = Animated.timing(progressAnim, {
-      toValue: 1,
-      duration: STORY_DURATION_MS,
-      useNativeDriver: false,
-    });
+      const anim = Animated.timing(progressAnim, {
+        toValue: 1,
+        duration: safeDuration,
+        useNativeDriver: false,
+      });
+      animRef.current = anim;
 
-    animRef.current.start(({ finished }) => {
-      if (finished) {
-        if (activeIndex < stories.length - 1) {
-          setActiveIndex((idx) => idx + 1);
-        } else {
-          onClose?.();
+      anim.start(({ finished }) => {
+        if (finished && !isPausedRef.current) {
+          if (activeIndexRef.current < storiesLengthRef.current - 1) {
+            setActiveIndex((idx) => idx + 1);
+          } else {
+            onCloseRef.current?.();
+          }
         }
-      }
-    });
+      });
+    },
+    [progressAnim]
+  );
+
+  useEffect(() => {
+    if (!visible || stories.length === 0) {
+      animRef.current?.stop();
+      return undefined;
+    }
+
+    startProgress(0, STORY_DURATION_MS);
 
     return () => {
       animRef.current?.stop();
     };
-  }, [visible, activeIndex, stories.length, progressAnim, onClose]);
+  }, [visible, activeIndex, stories.length, startProgress]);
 
   const currentStory = stories[activeIndex];
   if (!visible || !currentStory) return null;
@@ -80,16 +109,34 @@ function StoryViewerModal({
   const isLiked = Boolean(currentStory?.social?.isLiked);
   const recentBalls = Array.isArray(currentStory?.currentOver) ? currentStory.currentOver : [];
 
+  const handlePressIn = () => {
+    pressInTimeRef.current = Date.now();
+    isPausedRef.current = true;
+    progressAnim.stopAnimation((val) => {
+      const clamped = Math.max(0, Math.min(1, Number(val) || 0));
+      pausedProgressRef.current = clamped;
+    });
+  };
+
+  const handlePressOut = () => {
+    if (!isPausedRef.current) return;
+    isPausedRef.current = false;
+    const remaining = Math.max(50, (1 - pausedProgressRef.current) * STORY_DURATION_MS);
+    startProgress(pausedProgressRef.current, remaining);
+  };
+
   const goPrev = () => {
+    if (Date.now() - pressInTimeRef.current >= 200) return;
     triggerLightHaptic();
     if (activeIndex > 0) {
       setActiveIndex((idx) => idx - 1);
     } else {
-      progressAnim.setValue(0);
+      startProgress(0, STORY_DURATION_MS);
     }
   };
 
   const goNext = () => {
+    if (Date.now() - pressInTimeRef.current >= 200) return;
     triggerLightHaptic();
     if (activeIndex < stories.length - 1) {
       setActiveIndex((idx) => idx + 1);
@@ -99,9 +146,14 @@ function StoryViewerModal({
   };
 
   return (
-    <Modal visible={visible} animationType="fade" transparent={false} onRequestClose={onClose}>
-      <LinearGradient
-        colors={isLive ? ['#1A0B1E', '#0D0D12', '#000000'] : ['#111827', '#09090B', '#000000']}
+    <Modal
+      visible={visible}
+      animationType="fade"
+      transparent={false}
+      onRequestClose={onClose}
+      accessibilityViewIsModal
+    >
+      <View
         style={[styles.container, { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 16) }]}
       >
         {/* Segmented Progress Bars */}
@@ -145,7 +197,13 @@ function StoryViewerModal({
             </View>
           </View>
 
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+          <TouchableOpacity
+            onPress={onClose}
+            style={styles.closeBtn}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel="Close story"
+          >
             <Ionicons name="close" size={28} color="#FFFFFF" />
           </TouchableOpacity>
         </View>
@@ -153,8 +211,24 @@ function StoryViewerModal({
         {/* Tap Zones + Story Card Body */}
         <View style={styles.body}>
           <View style={styles.tapZonesContainer}>
-            <TouchableOpacity style={styles.leftTapZone} activeOpacity={1} onPress={goPrev} />
-            <TouchableOpacity style={styles.rightTapZone} activeOpacity={1} onPress={goNext} />
+            <TouchableOpacity
+              style={[styles.leftTapZone, { width: screenWidth * 0.35 }]}
+              activeOpacity={1}
+              onPressIn={handlePressIn}
+              onPressOut={handlePressOut}
+              onPress={goPrev}
+              accessibilityRole="button"
+              accessibilityLabel="Previous story"
+            />
+            <TouchableOpacity
+              style={styles.rightTapZone}
+              activeOpacity={1}
+              onPressIn={handlePressIn}
+              onPressOut={handlePressOut}
+              onPress={goNext}
+              accessibilityRole="button"
+              accessibilityLabel="Next story"
+            />
           </View>
 
           <View pointerEvents="none" style={styles.storyContent}>
@@ -207,6 +281,8 @@ function StoryViewerModal({
               onOpenMatch?.(currentStory);
             }}
             activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={isLive ? 'Open live match' : 'View full scorecard'}
           >
             <Text style={styles.watchBtnText}>
               {isLive ? 'Open Live Match' : 'View Full Scorecard'}
@@ -220,6 +296,9 @@ function StoryViewerModal({
               triggerLightHaptic();
               onToggleLike?.(currentStory);
             }}
+            accessibilityRole="button"
+            accessibilityLabel={isLiked ? 'Unlike match' : 'Like match'}
+            accessibilityState={{ selected: isLiked }}
           >
             <Ionicons
               name={isLiked ? 'heart' : 'heart-outline'}
@@ -228,7 +307,7 @@ function StoryViewerModal({
             />
           </TouchableOpacity>
         </View>
-      </LinearGradient>
+      </View>
     </Modal>
   );
 }
@@ -237,6 +316,7 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     paddingHorizontal: 12,
+    backgroundColor: '#000000',
   },
   progressRow: {
     flexDirection: 'row',
@@ -313,7 +393,6 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   leftTapZone: {
-    width: SCREEN_WIDTH * 0.35,
     height: '100%',
   },
   rightTapZone: {
@@ -332,13 +411,13 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   scoreSticker: {
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: '#121212',
     borderRadius: 16,
     paddingHorizontal: 28,
     paddingVertical: 20,
     alignItems: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.2)',
+    borderWidth: 1,
+    borderColor: '#262626',
   },
   scoreNumber: {
     color: '#FFFFFF',
@@ -375,7 +454,9 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: '#121212',
+    borderWidth: 1,
+    borderColor: '#262626',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -409,7 +490,9 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.14)',
+    backgroundColor: '#121212',
+    borderWidth: 1,
+    borderColor: '#262626',
     alignItems: 'center',
     justifyContent: 'center',
   },

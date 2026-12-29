@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { TouchableOpacity, Text, StyleSheet, View, Animated } from 'react-native';
+import { TouchableOpacity, Text, StyleSheet, View, Animated, Platform } from 'react-native';
 import { useTheme } from '~/hooks/useTheme';
 import {
   triggerErrorHaptic,
@@ -11,7 +11,16 @@ import {
 /**
  * ScoreButton — Flat high-contrast cricket scoring key with tactile spring press.
  */
-function ScoreButton({ score, label, onPress, isActive = false, disabled = false, style }) {
+function ScoreButton({
+  score,
+  label,
+  onPress,
+  isActive = false,
+  disabled = false,
+  style,
+  accessibilityLabel,
+  accessibilityRole = 'button',
+}) {
   const { colors, borderRadius, spacing } = useTheme();
   const styles = createStyles(colors, borderRadius, spacing);
 
@@ -23,7 +32,7 @@ function ScoreButton({ score, label, onPress, isActive = false, disabled = false
   const handlePressIn = () => {
     Animated.spring(scaleValue, {
       toValue: 0.94,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
       speed: 55,
       bounciness: 6,
     }).start();
@@ -32,7 +41,7 @@ function ScoreButton({ score, label, onPress, isActive = false, disabled = false
   const handlePressOut = () => {
     Animated.spring(scaleValue, {
       toValue: 1,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
       bounciness: 8,
     }).start();
   };
@@ -62,6 +71,9 @@ function ScoreButton({ score, label, onPress, isActive = false, disabled = false
         onPress={handlePress}
         disabled={disabled}
         activeOpacity={0.75}
+        accessibilityRole={accessibilityRole}
+        accessibilityLabel={accessibilityLabel || `Score ${label ?? String(score)}`}
+        accessibilityState={{ disabled }}
       >
         <Text style={[styles.text, textStyle]}>{label ?? String(score)}</Text>
         {isActive && <View style={[styles.activeDot, { backgroundColor: textStyle.color }]} />}

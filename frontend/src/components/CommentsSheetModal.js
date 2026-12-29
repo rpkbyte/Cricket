@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
-  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -19,6 +18,9 @@ import { useTheme } from '~/hooks/useTheme';
 import { matchApi } from '~/services/api';
 import { selectUser, selectIsLoggedIn } from '~/store/authSlice';
 import Avatar from '~/components/Avatar';
+import ReportModal from '~/components/ReportModal';
+import { showToast } from '~/components/Toast';
+import { showAlert } from '~/utils/dialog';
 import { formatRelativeTime, toHandle } from '~/utils/helpers';
 import { triggerLightHaptic } from '~/utils/haptics';
 
@@ -35,31 +37,66 @@ function CommentsSheetModal({ visible, match, onClose, onCommentsCountChange }) 
 
   const [comments, setComments] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [posting, setPosting] = useState(false);
   const [draft, setDraft] = useState('');
+  const [reportTarget, setReportTarget] = useState(null);
 
   const matchId = match?.matchId;
 
-  const loadComments = useCallback(async () => {
-    if (!matchId) return;
-    setLoading(true);
-    try {
-      const res = await matchApi.getComments(matchId);
-      if (res?.success) {
-        setComments(res.data?.comments || []);
+  const loadComments = useCallback(
+    async (targetPage = 1) => {
+      if (!matchId) return;
+      if (targetPage === 1) {
+        setLoading(true);
+      } else {
+        setLoadingMore(true);
       }
-    } catch (err) {
-      console.warn('[CommentsSheet] Failed to load comments:', err?.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [matchId]);
+      try {
+        const res = await matchApi.getComments(matchId, targetPage);
+        if (res?.success) {
+          const fetched = res.data?.comments || [];
+          const pagination = res.data?.pagination || {};
+          const resolvedPage = pagination.page ?? targetPage;
+          const resolvedTotalPages = pagination.pages ?? 1;
+
+          setPage(resolvedPage);
+          setTotalPages(resolvedTotalPages);
+
+          if (targetPage === 1) {
+            setComments(fetched);
+          } else {
+            setComments((prev) => {
+              const seenIds = new Set(prev.map((c) => c._id));
+              const nextUnique = fetched.filter((c) => !seenIds.has(c._id));
+              return [...prev, ...nextUnique];
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[CommentsSheet] Failed to load comments:', err?.message);
+        if (targetPage > 1) {
+          showToast('Could not load earlier comments', 'error');
+        }
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [matchId]
+  );
 
   useEffect(() => {
     if (visible && matchId) {
-      loadComments();
+      loadComments(1);
     } else {
       setDraft('');
+      setComments([]);
+      setPage(1);
+      setTotalPages(1);
+      setReportTarget(null);
     }
   }, [visible, matchId, loadComments]);
 
@@ -68,7 +105,7 @@ function CommentsSheetModal({ visible, match, onClose, onCommentsCountChange }) 
     if (!trimmed || !matchId || posting) return;
 
     if (!isLoggedIn) {
-      Alert.alert('Sign in required', 'Sign in on the Profile tab to post comments.');
+      showAlert('Sign in required', 'Sign in on the Profile tab to post comments.');
       return;
     }
 
@@ -82,7 +119,7 @@ function CommentsSheetModal({ visible, match, onClose, onCommentsCountChange }) 
         onCommentsCountChange?.(matchId, res.data.commentsCount);
       }
     } catch (err) {
-      Alert.alert('Error', err?.message || 'Could not post comment');
+      showToast(err?.message || 'Could not post comment', 'error');
     } finally {
       setPosting(false);
     }
@@ -97,110 +134,200 @@ function CommentsSheetModal({ visible, match, onClose, onCommentsCountChange }) 
         onCommentsCountChange?.(matchId, res.data?.commentsCount);
       }
     } catch (err) {
-      Alert.alert('Error', err?.message || 'Could not delete comment');
+      showToast(err?.message || 'Could not delete comment', 'error');
     }
   };
 
   const matchCreatorId = (match?.createdByUserId?._id || match?.createdByUserId)?.toString();
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={[styles.overlay, { backgroundColor: colors.overlay }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <>
+      <Modal
+        visible={visible && !reportTarget}
+        animationType="slide"
+        transparent
+        onRequestClose={onClose}
+        accessibilityViewIsModal
       >
-        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
-        <View style={styles.sheet}>
-          <View style={styles.grabberRow}>
-            <View style={styles.grabber} />
-          </View>
-
-          <View style={styles.sheetHeader}>
-            <Text style={styles.sheetTitle}>Comments</Text>
-            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Ionicons name="close" size={22} color={colors.textSecondary} />
-            </TouchableOpacity>
-          </View>
-
-          {loading ? (
-            <View style={styles.centerBox}>
-              <ActivityIndicator size="small" color={colors.primary} />
+        <KeyboardAvoidingView
+          style={[styles.overlay, { backgroundColor: colors.overlay }]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <TouchableOpacity
+            style={styles.backdrop}
+            activeOpacity={1}
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss comments"
+          />
+          <View style={styles.sheet}>
+            <View style={styles.grabberRow}>
+              <View style={styles.grabber} />
             </View>
-          ) : (
-            <FlatList
-              data={comments}
-              keyExtractor={(item) => item._id}
-              contentContainerStyle={styles.listContent}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item }) => {
-                const author = item.userId || {};
-                const canDelete =
-                  currentUser?._id &&
-                  (author._id?.toString() === currentUser._id.toString() ||
-                    matchCreatorId === currentUser._id.toString());
 
-                return (
-                  <View style={styles.commentRow}>
-                    <Avatar uri={author.avatar} name={author.name || '?'} size={34} />
-                    <View style={styles.commentBody}>
-                      <View style={styles.commentMetaRow}>
-                        <Text style={styles.commentAuthor}>{toHandle(author.name || 'player')}</Text>
-                        <Text style={styles.commentTime}>{formatRelativeTime(item.createdAt)}</Text>
-                      </View>
-                      <Text style={styles.commentText}>{item.text}</Text>
-                    </View>
-                    {canDelete && (
-                      <TouchableOpacity
-                        onPress={() => handleDelete(item._id)}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        style={styles.deleteBtn}
-                      >
-                        <Ionicons name="trash-outline" size={16} color={colors.textSecondary} />
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                );
-              }}
-              ListEmptyComponent={
-                <View style={styles.emptyBox}>
-                  <Text style={styles.emptyTitle}>No comments yet</Text>
-                  <Text style={styles.emptySub}>Start the conversation on this match.</Text>
-                </View>
-              }
-            />
-          )}
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>Comments</Text>
+              <TouchableOpacity
+                onPress={onClose}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Close comments"
+              >
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
 
-          {/* Sticky Comment Input */}
-          <View style={styles.inputBar}>
-            <Avatar uri={currentUser?.avatar} name={currentUser?.name || '?'} size={32} />
-            <TextInput
-              style={styles.input}
-              value={draft}
-              onChangeText={setDraft}
-              placeholder={isLoggedIn ? `Comment as ${toHandle(currentUser?.name)}...` : 'Sign in to comment...'}
-              placeholderTextColor={colors.textTertiary}
-              maxLength={500}
-              multiline={false}
-              returnKeyType="send"
-              onSubmitEditing={handlePost}
-            />
-            <TouchableOpacity
-              onPress={handlePost}
-              disabled={!draft.trim() || posting}
-              style={styles.postBtn}
-            >
-              {posting ? (
+            {loading ? (
+              <View style={styles.centerBox}>
                 <ActivityIndicator size="small" color={colors.primary} />
-              ) : (
-                <Text style={[styles.postText, !draft.trim() && styles.postTextDisabled]}>
-                  Post
-                </Text>
-              )}
-            </TouchableOpacity>
+              </View>
+            ) : (
+              <FlatList
+                data={comments}
+                keyExtractor={(item) => item._id}
+                contentContainerStyle={styles.listContent}
+                keyboardShouldPersistTaps="handled"
+                renderItem={({ item }) => {
+                  const author = item.userId || {};
+                  const authorId = author._id?.toString();
+                  const isOwnComment = Boolean(
+                    currentUser?._id && authorId && authorId === currentUser._id.toString()
+                  );
+                  const canDelete = Boolean(
+                    currentUser?._id &&
+                      (isOwnComment || matchCreatorId === currentUser._id.toString())
+                  );
+
+                  return (
+                    <View style={styles.commentRow}>
+                      <Avatar uri={author.avatar} name={author.name || '?'} size={34} />
+                      <View style={styles.commentBody}>
+                        <View style={styles.commentMetaRow}>
+                          <Text style={styles.commentAuthor}>{toHandle(author.name || 'player')}</Text>
+                          <Text style={styles.commentTime}>{formatRelativeTime(item.createdAt)}</Text>
+                        </View>
+                        <Text style={styles.commentText}>{item.text}</Text>
+                      </View>
+                      <View style={styles.commentActions}>
+                        {!isOwnComment && (
+                          <TouchableOpacity
+                            onPress={() => {
+                              if (!isLoggedIn) {
+                                showAlert('Sign in required', 'Sign in on the Profile tab to report comments.');
+                                return;
+                              }
+                              setReportTarget({
+                                id: item._id,
+                                userId: author._id,
+                                userName: author.name || 'player',
+                              });
+                            }}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            style={styles.commentActionBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Report comment by ${author.name || 'player'}`}
+                          >
+                            <Ionicons name="flag-outline" size={16} color={colors.textSecondary} />
+                          </TouchableOpacity>
+                        )}
+                        {canDelete && (
+                          <TouchableOpacity
+                            onPress={() => handleDelete(item._id)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            style={styles.commentActionBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel="Delete comment"
+                          >
+                            <Ionicons name="trash-outline" size={16} color={colors.textSecondary} />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  );
+                }}
+                ListFooterComponent={
+                  page < totalPages ? (
+                    <TouchableOpacity
+                      style={styles.loadMoreBtn}
+                      onPress={() => !loadingMore && loadComments(page + 1)}
+                      disabled={loadingMore}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel="Load earlier comments"
+                      accessibilityState={{ disabled: loadingMore }}
+                    >
+                      {loadingMore ? (
+                        <ActivityIndicator size="small" color={colors.textLink || colors.primary} />
+                      ) : (
+                        <Text style={styles.loadMoreText}>Load earlier comments</Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : null
+                }
+                ListEmptyComponent={
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyTitle}>No comments yet</Text>
+                    <Text style={styles.emptySub}>Start the conversation on this match.</Text>
+                  </View>
+                }
+              />
+            )}
+
+            {/* Sticky Comment Input */}
+            <View style={styles.inputBar}>
+              <Avatar uri={currentUser?.avatar} name={currentUser?.name || '?'} size={32} />
+              <TextInput
+                nativeID="comment-input"
+                style={styles.input}
+                value={draft}
+                onChangeText={setDraft}
+                placeholder={isLoggedIn ? `Comment as ${toHandle(currentUser?.name)}...` : 'Sign in to comment...'}
+                placeholderTextColor={colors.textTertiary}
+                maxLength={500}
+                multiline={false}
+                returnKeyType="send"
+                onSubmitEditing={handlePost}
+                accessibilityLabel="Add a comment"
+              />
+              <TouchableOpacity
+                onPress={handlePost}
+                disabled={!draft.trim() || posting}
+                style={styles.postBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Post comment"
+                accessibilityState={{ disabled: !draft.trim() || posting }}
+              >
+                {posting ? (
+                  <ActivityIndicator size="small" color={colors.textLink || colors.primary} />
+                ) : (
+                  <Text style={[styles.postText, !draft.trim() && styles.postTextDisabled]}>
+                    Post
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <ReportModal
+        visible={Boolean(reportTarget)}
+        onClose={() => setReportTarget(null)}
+        targetType="comment"
+        targetId={reportTarget?.id}
+        targetUserId={reportTarget?.userId}
+        targetUserName={reportTarget?.userName}
+        onSubmitted={(res) => {
+          if (res?.blocked && res?.targetUserId) {
+            const blockedId = res.targetUserId.toString();
+            setComments((prev) =>
+              prev.filter((c) => (c.userId?._id || c.userId)?.toString() !== blockedId)
+            );
+          }
+          setReportTarget(null);
+        }}
+      />
+    </>
   );
 }
 
@@ -285,8 +412,23 @@ function createStyles(colors, insets) {
       lineHeight: 19,
       color: colors.textPrimary,
     },
-    deleteBtn: {
+    commentActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    commentActionBtn: {
       padding: 4,
+    },
+    loadMoreBtn: {
+      paddingVertical: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    loadMoreText: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: colors.textLink || colors.primary,
     },
     emptyBox: {
       flex: 1,
@@ -331,7 +473,7 @@ function createStyles(colors, insets) {
     postText: {
       fontSize: 14,
       fontWeight: '700',
-      color: colors.primary,
+      color: colors.textLink || colors.primary,
     },
     postTextDisabled: {
       opacity: 0.4,

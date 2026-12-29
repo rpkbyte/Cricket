@@ -120,6 +120,11 @@ const SpectatorView = ({
   const bowlerRuns = bowlerStats?.runs || 0;
   const bowlerEco = bowlerBalls > 0 ? (bowlerRuns / (bowlerBalls / 6)).toFixed(1) : '0.0';
 
+  const linkColor = colors.textLink || colors.primary;
+  const dangerTextColor = colors.dangerText || colors.danger;
+  const badgeDangerBg = colors.badgeDangerBg || colors.danger;
+  const tertiaryTextColor = colors.textTertiary || colors.textDisabled;
+
   return (
     <View style={styles.container}>
       {/* Edge-to-Edge Score Summary */}
@@ -136,10 +141,10 @@ const SpectatorView = ({
               <Animated.View
                 style={[
                   styles.liveDot,
-                  { opacity: isLive ? blinkAnim : 1, backgroundColor: isLive ? colors.danger : colors.textSecondary },
+                  { opacity: isLive ? blinkAnim : 1, backgroundColor: isLive ? badgeDangerBg : colors.textSecondary },
                 ]}
               />
-              <Text style={[styles.statusMeta, { color: isLive ? colors.danger : colors.textSecondary }]}>
+              <Text style={[styles.statusMeta, { color: isLive ? dangerTextColor : colors.textSecondary }]}>
                 {isLive ? 'Batting Live' : (currentMatch?.status || 'Match').toUpperCase()}
               </Text>
             </View>
@@ -167,7 +172,7 @@ const SpectatorView = ({
               <Text
                 style={[
                   styles.rateValue,
-                  { color: rrr > crr ? colors.danger : colors.success },
+                  { color: rrr > crr ? dangerTextColor : colors.success },
                 ]}
               >
                 {rrr.toFixed(2)}
@@ -191,7 +196,7 @@ const SpectatorView = ({
       {/* Break Notice */}
       {isBreak && (
         <View style={[styles.breakBanner, { borderBottomColor: colors.hairline }]}>
-          <MaterialCommunityIcons name="coffee-outline" size={20} color={colors.primary} />
+          <MaterialCommunityIcons name="coffee-outline" size={20} color={linkColor} />
           <Text style={[styles.breakText, { color: colors.textPrimary }]}>
             {currentMatch?.innings === 1 && currentMatch?.target
               ? `Innings Break • Target ${currentMatch.target}`
@@ -221,11 +226,20 @@ const SpectatorView = ({
               ]}
               disabled={hasRequestedScorer || requestingScorer}
               onPress={onRequestScorer}
+              accessibilityRole="button"
+              accessibilityLabel={
+                hasRequestedScorer
+                  ? 'Scorer request pending'
+                  : requestingScorer
+                    ? 'Sending scorer request'
+                    : 'Request to score match'
+              }
+              accessibilityState={{ disabled: hasRequestedScorer || requestingScorer }}
             >
               <Text
                 style={[
                   styles.scorerActionText,
-                  { color: hasRequestedScorer ? colors.textSecondary : '#FFFFFF' },
+                  { color: hasRequestedScorer ? colors.textPrimary : '#FFFFFF' },
                 ]}
               >
                 {hasRequestedScorer ? 'Pending' : requestingScorer ? '...' : 'Request to Score'}
@@ -250,17 +264,17 @@ const SpectatorView = ({
             {/* Striker */}
             <View style={styles.tableRow}>
               <View style={[styles.batterNameWrap, { flex: 3 }]}>
-                <Ionicons name="flash" size={13} color={colors.primary} />
+                <Ionicons name="flash" size={13} color={linkColor} />
                 <Text style={[styles.batterNameBold, { color: colors.textPrimary }]} numberOfLines={1}>
                   {currentMatch?.current?.strikerName || 'Striker'}
                 </Text>
                 {currentMatch?.current?.freeHit && (
-                  <View style={[styles.freeHitBadge, { backgroundColor: colors.danger }]}>
+                  <View style={[styles.freeHitBadge, { backgroundColor: badgeDangerBg }]}>
                     <Text style={styles.freeHitText}>FH</Text>
                   </View>
                 )}
               </View>
-              <Text style={[styles.tableValBold, { color: colors.primary }]}>
+              <Text style={[styles.tableValBold, { color: linkColor }]}>
                 {strikerStats?.runs || 0}({strikerStats?.balls || 0})
               </Text>
               <Text style={[styles.tableVal, { color: colors.textPrimary }]}>{strikerStats?.fours || 0}</Text>
@@ -315,7 +329,7 @@ const SpectatorView = ({
               </Text>
               <Text style={[styles.tableVal, { color: colors.textPrimary }]}>{bowlerStats?.maidens || 0}</Text>
               <Text style={[styles.tableVal, { color: colors.textPrimary }]}>{bowlerRuns}</Text>
-              <Text style={[styles.tableValBold, { color: colors.primary }]}>{bowlerStats?.wickets || 0}</Text>
+              <Text style={[styles.tableValBold, { color: linkColor }]}>{bowlerStats?.wickets || 0}</Text>
               <Text style={[styles.tableVal, { color: colors.textPrimary, textAlign: 'right' }]}>{bowlerEco}</Text>
             </View>
           </View>
@@ -348,7 +362,7 @@ const SpectatorView = ({
                           },
                     ]}
                   >
-                    <Text style={[styles.ballText, { color: pill ? pill.text : colors.textDisabled }]}>
+                    <Text style={[styles.ballText, { color: pill ? pill.text : tertiaryTextColor }]}>
                       {ball || ''}
                     </Text>
                   </View>
@@ -360,9 +374,13 @@ const SpectatorView = ({
       )}
 
       {/* Team Lineups Sub-Tabs */}
-      <View style={[styles.tabBar, { borderBottomColor: colors.hairline }]}>
+      <View
+        style={[styles.tabBar, { borderBottomColor: colors.hairline }]}
+        accessibilityRole="tablist"
+      >
         {[0, 1].map((idx) => {
           const active = selectedTeamTab === idx;
+          const teamLabel = currentMatch?.teams?.[idx]?.name || `Team ${idx + 1}`;
           return (
             <TouchableOpacity
               key={idx}
@@ -371,6 +389,9 @@ const SpectatorView = ({
                 active && { borderBottomColor: colors.textPrimary },
               ]}
               onPress={() => setSelectedTeamTab(idx)}
+              accessibilityRole="tab"
+              accessibilityLabel={`${teamLabel} lineup`}
+              accessibilityState={{ selected: active }}
             >
               <Text
                 style={[
@@ -378,7 +399,7 @@ const SpectatorView = ({
                   { color: active ? colors.textPrimary : colors.textSecondary, fontWeight: active ? '700' : '500' },
                 ]}
               >
-                {currentMatch?.teams?.[idx]?.name || `Team ${idx + 1}`}
+                {teamLabel}
               </Text>
             </TouchableOpacity>
           );
@@ -409,13 +430,13 @@ const SpectatorView = ({
           let statusColor = colors.textSecondary;
           if (isBatting) {
             statusText = 'Batting';
-            statusColor = colors.primary;
+            statusColor = linkColor;
           } else if (isBowling) {
             statusText = 'Bowling';
-            statusColor = colors.primary;
+            statusColor = linkColor;
           } else if (isOut) {
             statusText = renderDismissal(stats);
-            statusColor = colors.danger;
+            statusColor = dangerTextColor;
           } else if (stats && stats.status === 'not out' && stats.balls > 0) {
             statusText = 'Not out';
             statusColor = colors.textPrimary;

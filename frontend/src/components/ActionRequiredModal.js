@@ -14,7 +14,8 @@ const ActionRequiredModal = ({
   onClose,
 }) => {
   const { colors } = useTheme();
-  const accentColor = iconColor || colors.primary;
+  const accentColor = iconColor || colors.textLink || colors.primary;
+  const actionColor = colors.textLink || colors.primary;
 
   return (
     <Modal
@@ -22,6 +23,7 @@ const ActionRequiredModal = ({
       animationType="fade"
       transparent
       onRequestClose={onClose}
+      accessibilityViewIsModal
     >
       <View style={[styles.overlay, { backgroundColor: colors.overlay }]}>
         <View style={[styles.modalContent, { backgroundColor: colors.sheetBg, borderColor: colors.hairline }]}>
@@ -38,15 +40,23 @@ const ActionRequiredModal = ({
             style={styles.primaryActionRow}
             onPress={onAction}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={buttonText || 'Continue'}
           >
-            <Text style={[styles.primaryActionText, { color: colors.primary }]}>{buttonText}</Text>
-            <Ionicons name="arrow-forward" size={16} color={colors.primary} style={{ marginLeft: 6 }} />
+            <Text style={[styles.primaryActionText, { color: actionColor }]}>{buttonText}</Text>
+            <Ionicons name="arrow-forward" size={16} color={actionColor} style={{ marginLeft: 6 }} />
           </TouchableOpacity>
 
           {onClose && (
             <>
               <View style={[styles.divider, { backgroundColor: colors.hairline }]} />
-              <TouchableOpacity style={styles.secondaryActionRow} onPress={onClose} activeOpacity={0.7}>
+              <TouchableOpacity
+                style={styles.secondaryActionRow}
+                onPress={onClose}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss for later"
+              >
                 <Text style={[styles.secondaryActionText, { color: colors.textSecondary }]}>Later</Text>
               </TouchableOpacity>
             </>

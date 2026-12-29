@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,10 +7,12 @@ import {
   StyleSheet,
   Animated,
   Share,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '~/hooks/useTheme';
 import Avatar from '~/components/Avatar';
+import { showToast } from '~/components/Toast';
 import { formatCompactCount, formatRelativeTime, toHandle } from '~/utils/helpers';
 import { triggerLightHaptic, triggerMediumHaptic } from '~/utils/haptics';
 
@@ -35,6 +37,15 @@ function MatchFeedCard({
   const singleTapTimerRef = useRef(null);
   const heartScale = useRef(new Animated.Value(0)).current;
   const heartOpacity = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) {
+        clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const isLive = match?.status === 'live';
   const isBreak =
@@ -63,6 +74,7 @@ function MatchFeedCard({
   const initials = (name) => (name || '?').trim().substring(0, 2).toUpperCase();
 
   const triggerHeartBurst = () => {
+    const useNativeDriver = Platform.OS !== 'web';
     heartScale.setValue(0.3);
     heartOpacity.setValue(1);
     Animated.sequence([
@@ -70,13 +82,13 @@ function MatchFeedCard({
         toValue: 1.18,
         friction: 4,
         tension: 160,
-        useNativeDriver: true,
+        useNativeDriver,
       }),
       Animated.delay(220),
       Animated.timing(heartOpacity, {
         toValue: 0,
         duration: 240,
-        useNativeDriver: true,
+        useNativeDriver,
       }),
     ]).start();
   };
@@ -98,6 +110,9 @@ function MatchFeedCard({
     }
 
     lastTapRef.current = now;
+    if (singleTapTimerRef.current) {
+      clearTimeout(singleTapTimerRef.current);
+    }
     singleTapTimerRef.current = setTimeout(() => {
       singleTapTimerRef.current = null;
       onPressMatch?.(match);
@@ -107,10 +122,39 @@ function MatchFeedCard({
   const handleShare = async () => {
     triggerLightHaptic();
     const scoreText = showScore ? ` (${runs}/${wickets} in ${oversStr} Ov)` : '';
+    const message = `${teamA} vs ${teamB}${scoreText} — Watch live on Cricket (${match?.matchId})`;
+
+    if (Platform.OS === 'web') {
+      const matchUrl =
+        typeof window !== 'undefined' && window.location?.origin
+          ? `${window.location.origin}/match/${match?.matchId || ''}`
+          : '';
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          await navigator.share({
+            title: `${teamA} vs ${teamB}`,
+            text: message,
+            url: matchUrl || undefined,
+          });
+          return;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(matchUrl || message);
+          showToast('Match link copied to clipboard', 'success');
+          return;
+        }
+      } catch (e) {}
+      showToast('Could not copy match link', 'error');
+      return;
+    }
+
     try {
-      await Share.share({
-        message: `${teamA} vs ${teamB}${scoreText} — Watch live on Cricket (${match?.matchId})`,
-      });
+      await Share.share({ message });
     } catch (e) {}
   };
 
@@ -137,12 +181,15 @@ function MatchFeedCard({
         : 'UPCOMING';
 
   const statusColor = isLive
-    ? colors.danger
+    ? '#FFFFFF'
     : isBreak
-      ? colors.warning
+      ? colors.scoreSixText || colors.warning
       : isCompleted
         ? colors.textSecondary
-        : colors.primary;
+        : colors.textLink || colors.primary;
+
+  const badgeDangerBg = colors.badgeDangerBg || colors.danger;
+  const actionLinkColor = colors.primaryContainerText || colors.textLink || colors.primary;
 
   const captionSummary = isLive
     ? `${teamA} vs ${teamB} is live now — ${runs}/${wickets} (${oversStr} Ov).`
@@ -159,6 +206,12 @@ function MatchFeedCard({
         <TouchableOpacity
           style={styles.headerLeft}
           activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={
+            isLive && onPressStory
+              ? `Watch live story for ${teamA} versus ${teamB}`
+              : `View ${hostName} profile`
+          }
           onPress={() => {
             if (isLive && onPressStory) {
               onPressStory(match);
@@ -175,7 +228,7 @@ function MatchFeedCard({
               <Text style={styles.username} numberOfLines={1}>
                 {toHandle(hostName)}
               </Text>
-              {isLive && <View style={[styles.liveInlineDot, { backgroundColor: colors.danger }]} />}
+              {isLive && <View style={[styles.liveInlineDot, { backgroundColor: badgeDangerBg }]} />}
             </View>
             <Text style={styles.subline} numberOfLines={1}>
               {(match?.format || 'T20').toUpperCase()} • {match?.overs || 20} Overs
@@ -190,6 +243,7 @@ function MatchFeedCard({
             onOpenOptions?.(match);
           }}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
           accessibilityLabel="Match options"
         >
           <Ionicons name="ellipsis-horizontal" size={20} color={colors.textPrimary} />
@@ -197,100 +251,118 @@ function MatchFeedCard({
       </View>
 
       {/* Edge-to-Edge Match Media Canvas (double-tap for heart) */}
-      <TouchableWithoutFeedback onPress={handleMediaPress}>
-        <View style={styles.mediaCanvas}>
-          <View style={styles.mediaTopRow}>
-            <View style={[styles.statusBadge, { backgroundColor: colors.background, borderColor: colors.hairline }]}>
-              {isLive && <View style={[styles.statusDot, { backgroundColor: colors.danger }]} />}
-              <Text style={[styles.statusLabel, { color: statusColor }]}>{statusText}</Text>
-            </View>
-            <Text style={styles.matchIdText}>{match?.matchId}</Text>
-          </View>
-
-          <View style={styles.matchupRow}>
-            <View style={styles.teamCol}>
-              <View style={[styles.teamBadge, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                <Text style={styles.teamInitials}>{initials(teamA)}</Text>
+      <View style={styles.mediaCanvas}>
+        <TouchableWithoutFeedback
+          onPress={handleMediaPress}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={`${teamA} versus ${teamB}${showScore ? `, ${runs} for ${wickets} in ${oversStr} overs` : ''}. Double tap to like or tap to view scoreboard`}
+        >
+          <View>
+            <View style={styles.mediaTopRow}>
+              <View
+                style={[
+                  styles.statusBadge,
+                  isLive
+                    ? { backgroundColor: badgeDangerBg, borderColor: badgeDangerBg }
+                    : { backgroundColor: colors.background, borderColor: colors.hairline },
+                ]}
+              >
+                {isLive && <View style={[styles.statusDot, { backgroundColor: '#FFFFFF' }]} />}
+                <Text style={[styles.statusLabel, { color: statusColor }]}>{statusText}</Text>
               </View>
-              <Text style={styles.teamName} numberOfLines={1}>
-                {teamA}
-              </Text>
+              <Text style={styles.matchIdText}>{match?.matchId}</Text>
             </View>
 
-            <View style={styles.scoreCenter}>
-              {showScore ? (
-                <>
-                  <Text style={styles.scoreHero}>
-                    {runs}/{wickets}
-                  </Text>
-                  <Text style={styles.oversHero}>{oversStr} Ov</Text>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.vsHero}>VS</Text>
-                  <Text style={styles.oversHero}>{match?.overs || 20} Overs</Text>
-                </>
-              )}
-            </View>
-
-            <View style={styles.teamCol}>
-              <View style={[styles.teamBadge, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                <Text style={styles.teamInitials}>{initials(teamB)}</Text>
+            <View style={styles.matchupRow}>
+              <View style={styles.teamCol}>
+                <View style={[styles.teamBadge, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                  <Text style={styles.teamInitials}>{initials(teamA)}</Text>
+                </View>
+                <Text style={styles.teamName} numberOfLines={1}>
+                  {teamA}
+                </Text>
               </View>
-              <Text style={styles.teamName} numberOfLines={1}>
-                {teamB}
-              </Text>
+
+              <View style={styles.scoreCenter}>
+                {showScore ? (
+                  <>
+                    <Text style={styles.scoreHero}>
+                      {runs}/{wickets}
+                    </Text>
+                    <Text style={styles.oversHero}>{oversStr} Ov</Text>
+                  </>
+                ) : (
+                  <>
+                    <Text style={styles.vsHero}>VS</Text>
+                    <Text style={styles.oversHero}>{match?.overs || 20} Overs</Text>
+                  </>
+                )}
+              </View>
+
+              <View style={styles.teamCol}>
+                <View style={[styles.teamBadge, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                  <Text style={styles.teamInitials}>{initials(teamB)}</Text>
+                </View>
+                <Text style={styles.teamName} numberOfLines={1}>
+                  {teamB}
+                </Text>
+              </View>
             </View>
           </View>
+        </TouchableWithoutFeedback>
 
-          {/* Current Over Pills or Toss Line */}
-          <View style={styles.mediaBottomRow}>
-            {currentOver.length > 0 ? (
-              <View style={styles.ballsStrip}>
-                {currentOver.map((b, i) => {
-                  const pill = getBallPillStyle(b);
-                  return (
-                    <View key={`${b}-${i}`} style={[styles.ballPill, { backgroundColor: pill.bg }]}>
-                      <Text style={[styles.ballText, { color: pill.text }]}>{String(b)}</Text>
-                    </View>
-                  );
-                })}
-              </View>
-            ) : match?.toss?.winner ? (
-              <Text style={styles.metaCaption} numberOfLines={1}>
-                Toss: {match.toss.winner} chose to {match.toss.decision}
-              </Text>
-            ) : (
-              <Text style={styles.metaCaption} numberOfLines={1}>
-                Tap to open full scorecard & live balls
-              </Text>
-            )}
+        {/* Current Over Pills or Toss Line (kept outside outer button to avoid nested <button> on Web) */}
+        <View style={styles.mediaBottomRow}>
+          {currentOver.length > 0 ? (
+            <View style={styles.ballsStrip}>
+              {currentOver.map((b, i) => {
+                const pill = getBallPillStyle(b);
+                return (
+                  <View key={`${b}-${i}`} style={[styles.ballPill, { backgroundColor: pill.bg }]}>
+                    <Text style={[styles.ballText, { color: pill.text }]}>{String(b)}</Text>
+                  </View>
+                );
+              })}
+            </View>
+          ) : match?.toss?.winner ? (
+            <Text style={styles.metaCaption} numberOfLines={1}>
+              Toss: {match.toss.winner} chose to {match.toss.decision}
+            </Text>
+          ) : (
+            <Text style={styles.metaCaption} numberOfLines={1}>
+              Tap to open full scorecard & live balls
+            </Text>
+          )}
 
-            <TouchableOpacity
-              style={styles.openPill}
-              onPress={() => onPressMatch?.(match)}
-              activeOpacity={0.75}
-            >
-              <Text style={styles.openPillText}>{isLive ? 'Watch' : 'Scoreboard'}</Text>
-              <Ionicons name="chevron-forward" size={13} color={colors.primary} />
-            </TouchableOpacity>
-          </View>
-
-          {/* Double-Tap Heart Pop */}
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.heartBurstOverlay,
-              {
-                opacity: heartOpacity,
-                transform: [{ scale: heartScale }],
-              },
-            ]}
+          <TouchableOpacity
+            style={styles.openPill}
+            onPress={() => onPressMatch?.(match)}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={isLive ? 'Watch live match' : 'Open scoreboard'}
           >
-            <Ionicons name="heart" size={88} color="#ED4956" />
-          </Animated.View>
+            <Text style={[styles.openPillText, { color: actionLinkColor }]}>
+              {isLive ? 'Watch' : 'Scoreboard'}
+            </Text>
+            <Ionicons name="chevron-forward" size={13} color={actionLinkColor} />
+          </TouchableOpacity>
         </View>
-      </TouchableWithoutFeedback>
+
+        {/* Double-Tap Heart Pop */}
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.heartBurstOverlay,
+            {
+              opacity: heartOpacity,
+              transform: [{ scale: heartScale }],
+            },
+          ]}
+        >
+          <Ionicons name="heart" size={88} color="#ED4956" />
+        </Animated.View>
+      </View>
 
       {/* Action Bar */}
       <View style={styles.actionsRow}>
@@ -302,6 +374,13 @@ function MatchFeedCard({
               onToggleLike?.(match);
             }}
             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isLiked
+                ? `Unlike match${likesCount ? `, ${likesCount} likes` : ''}`
+                : `Like match${likesCount ? `, ${likesCount} likes` : ''}`
+            }
+            accessibilityState={{ selected: isLiked }}
           >
             <Ionicons
               name={isLiked ? 'heart' : 'heart-outline'}
@@ -320,6 +399,8 @@ function MatchFeedCard({
               onOpenComments?.(match);
             }}
             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={`Comments${commentsCount ? `, ${commentsCount}` : ''}`}
           >
             <Ionicons name="chatbubble-outline" size={23} color={colors.textPrimary} />
             {commentsCount > 0 && (
@@ -331,6 +412,8 @@ function MatchFeedCard({
             style={styles.actionBtn}
             onPress={handleShare}
             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel="Share match"
           >
             <Ionicons name="paper-plane-outline" size={23} color={colors.textPrimary} />
           </TouchableOpacity>
@@ -343,6 +426,9 @@ function MatchFeedCard({
             onToggleBookmark?.(match);
           }}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel={isBookmarked ? 'Remove saved match' : 'Save match'}
+          accessibilityState={{ selected: isBookmarked }}
         >
           <Ionicons
             name={isBookmarked ? 'bookmark' : 'bookmark-outline'}
@@ -365,7 +451,12 @@ function MatchFeedCard({
         </Text>
 
         {commentsCount > 0 && (
-          <TouchableOpacity onPress={() => onOpenComments?.(match)} activeOpacity={0.65}>
+          <TouchableOpacity
+            onPress={() => onOpenComments?.(match)}
+            activeOpacity={0.65}
+            accessibilityRole="button"
+            accessibilityLabel={`View all ${commentsCount} ${commentsCount === 1 ? 'comment' : 'comments'}`}
+          >
             <Text style={styles.viewComments}>
               View all {commentsCount} {commentsCount === 1 ? 'comment' : 'comments'}
             </Text>
@@ -560,7 +651,7 @@ function createStyles(colors) {
     openPillText: {
       fontSize: 12.5,
       fontWeight: '600',
-      color: colors.primary,
+      color: colors.primaryContainerText || colors.textLink || colors.primary,
     },
     heartBurstOverlay: {
       ...StyleSheet.absoluteFillObject,
@@ -613,7 +704,7 @@ function createStyles(colors) {
     },
     timestamp: {
       fontSize: 11.5,
-      color: colors.textTertiary,
+      color: colors.textTertiary || colors.textSecondary,
       marginTop: 2,
     },
   });

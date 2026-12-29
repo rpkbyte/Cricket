@@ -39,9 +39,21 @@ function ScorersSheetModal({
   const scorers = match.scorers || [];
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent
+      onRequestClose={onClose}
+      accessibilityViewIsModal
+    >
       <View style={[styles.overlay, { backgroundColor: colors.overlay }]}>
-        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
+        <TouchableOpacity
+          style={styles.backdrop}
+          activeOpacity={1}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss scorers sheet"
+        />
         <View style={styles.sheet}>
           <View style={styles.grabberRow}>
             <View style={styles.grabber} />
@@ -56,7 +68,12 @@ function ScorersSheetModal({
                   : 'Manage who can score this match'}
               </Text>
             </View>
-            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <TouchableOpacity
+              onPress={onClose}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Close scorers sheet"
+            >
               <Ionicons name="close" size={22} color={colors.textSecondary} />
             </TouchableOpacity>
           </View>
@@ -91,13 +108,16 @@ function ScorersSheetModal({
                           <TouchableOpacity
                             style={[styles.pillBtn, styles.acceptBtn]}
                             disabled={!!isBusy}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Accept ${name} as scorer`}
+                            accessibilityState={{ disabled: Boolean(isBusy) }}
                             onPress={() => {
                               triggerLightHaptic();
                               onRespondRequest?.(uid, 'accepted');
                             }}
                           >
                             {isBusy ? (
-                              <ActivityIndicator size="small" color="#FFFFFF" />
+                              <ActivityIndicator size="small" color={colors.textOnPrimary || '#FFFFFF'} />
                             ) : (
                               <Text style={styles.acceptText}>Accept</Text>
                             )}
@@ -105,6 +125,9 @@ function ScorersSheetModal({
                           <TouchableOpacity
                             style={[styles.pillBtn, styles.declineBtn]}
                             disabled={!!isBusy}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Decline ${name} scorer request`}
+                            accessibilityState={{ disabled: Boolean(isBusy) }}
                             onPress={() => {
                               triggerLightHaptic();
                               onRespondRequest?.(uid, 'rejected');
@@ -149,7 +172,14 @@ function ScorersSheetModal({
                         <Text style={styles.rowMeta}>Approved scorer</Text>
                       </View>
                       <View style={[styles.roleTag, { backgroundColor: colors.primaryContainer }]}>
-                        <Text style={[styles.roleTagText, { color: colors.primary }]}>Scorer</Text>
+                        <Text
+                          style={[
+                            styles.roleTagText,
+                            { color: colors.primaryContainerText || colors.textLink || colors.primary },
+                          ]}
+                        >
+                          Scorer
+                        </Text>
                       </View>
                     </View>
                   );
@@ -271,7 +301,7 @@ function createStyles(colors, insets) {
       backgroundColor: colors.chipBg,
     },
     acceptText: {
-      color: '#FFFFFF',
+      color: colors.textOnPrimary || '#FFFFFF',
       fontSize: 12.5,
       fontWeight: '600',
     },
@@ -289,7 +319,7 @@ function createStyles(colors, insets) {
     roleTagText: {
       fontSize: 12,
       fontWeight: '600',
-      color: colors.textSecondary,
+      color: colors.textPrimary,
     },
     helperNote: {
       fontSize: 12.5,

@@ -28,8 +28,15 @@ const ScoringView = ({
   onTakeBreak,
   onStartSecondInnings,
   onOpenScorersSheet,
+  onUndoBall,
+  canUndo = false,
+  isOffline = false,
   colors,
 }) => {
+  const linkColor = colors.textLink || colors.primary;
+  const dangerTextColor = colors.dangerText || colors.danger;
+  const badgeDangerBg = colors.badgeDangerBg || colors.danger;
+  const undoDisabled = !canUndo || isLoading || isOffline;
   const isWaiting = currentMatch?.status === 'waiting';
   const isBreak = currentMatch?.status === 'break';
   const isCompleted = currentMatch?.status === 'completed';
@@ -80,6 +87,9 @@ const ScoringView = ({
           style={[styles.primaryCta, { backgroundColor: colors.primary }]}
           onPress={onStartMatch}
           disabled={isLoading}
+          accessibilityRole="button"
+          accessibilityLabel="Start match"
+          accessibilityState={{ disabled: Boolean(isLoading) }}
         >
           {isLoading ? (
             <ActivityIndicator color="#FFFFFF" />
@@ -128,6 +138,9 @@ const ScoringView = ({
           style={[styles.primaryCta, { backgroundColor: colors.primary }]}
           onPress={isInningsBreak ? onStartSecondInnings : onTakeBreak}
           disabled={isLoading}
+          accessibilityRole="button"
+          accessibilityLabel={isInningsBreak ? 'Start second innings' : 'Resume match'}
+          accessibilityState={{ disabled: Boolean(isLoading) }}
         >
           {isLoading ? (
             <ActivityIndicator color="#FFFFFF" />
@@ -160,14 +173,14 @@ const ScoringView = ({
 
           <View style={{ alignItems: 'flex-end', gap: 4 }}>
             <View style={[styles.livePill, { backgroundColor: colors.dangerContainer }]}>
-              <View style={[styles.liveDot, { backgroundColor: colors.danger }]} />
-              <Text style={[styles.livePillText, { color: colors.danger }]}>Live Scoring</Text>
+              <View style={[styles.liveDot, { backgroundColor: badgeDangerBg }]} />
+              <Text style={[styles.livePillText, { color: dangerTextColor }]}>Live Scoring</Text>
             </View>
             <Text style={[styles.oversLabel, { color: colors.textPrimary }]}>
               {formatOvers(totalLegalBalls)}
             </Text>
             {currentMatch?.current?.freeHit && (
-              <View style={[styles.freeHitPill, { backgroundColor: colors.danger }]}>
+              <View style={[styles.freeHitPill, { backgroundColor: badgeDangerBg }]}>
                 <Text style={styles.freeHitText}>Free Hit</Text>
               </View>
             )}
@@ -183,7 +196,7 @@ const ScoringView = ({
               RRR{' '}
               <Text
                 style={{
-                  color: rrr > effectiveCrr ? colors.danger : colors.success,
+                  color: rrr > effectiveCrr ? dangerTextColor : colors.success,
                   fontWeight: '700',
                 }}
               >
@@ -193,7 +206,7 @@ const ScoringView = ({
           )}
           <Text style={[styles.rateItem, { color: colors.textSecondary }]}>
             Last{' '}
-            <Text style={{ color: colors.primary, fontWeight: '700' }}>
+            <Text style={{ color: linkColor, fontWeight: '700' }}>
               {lastPressed !== null && lastPressed !== undefined ? String(lastPressed) : '—'}
             </Text>
           </Text>
@@ -204,6 +217,10 @@ const ScoringView = ({
             style={[styles.scorersBar, { borderTopColor: colors.hairline }]}
             onPress={onOpenScorersSheet}
             activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isCreator ? 'Manage scorers and pending requests' : 'View active match scorers'
+            }
           >
             <View style={styles.scorersBarLeft}>
               <Ionicons name="people-outline" size={16} color={colors.textPrimary} />
@@ -213,7 +230,7 @@ const ScoringView = ({
             </View>
             <View style={styles.scorersBarRight}>
               {pendingRequestsCount > 0 && (
-                <View style={[styles.reqBadge, { backgroundColor: colors.danger }]}>
+                <View style={[styles.reqBadge, { backgroundColor: badgeDangerBg }]}>
                   <Text style={styles.reqBadgeText}>{pendingRequestsCount} pending</Text>
                 </View>
               )}
@@ -223,18 +240,69 @@ const ScoringView = ({
         )}
       </View>
 
+      {isOffline && (
+        <View
+          style={[
+            styles.offlineStrip,
+            { backgroundColor: colors.dangerContainer, borderBottomColor: colors.hairline },
+          ]}
+          accessibilityRole="alert"
+        >
+          <Ionicons name="cloud-offline-outline" size={15} color={dangerTextColor} />
+          <Text style={[styles.offlineText, { color: dangerTextColor }]}>
+            Offline — Reconnect to undo or sync live deliveries
+          </Text>
+        </View>
+      )}
+
       {/* Quick Score Grid */}
       <View style={[styles.sectionBlock, { borderBottomColor: colors.hairline }]}>
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>Record Delivery</Text>
-          <TouchableOpacity
-            style={[styles.breakBtn, { backgroundColor: colors.chipBg }]}
-            onPress={onTakeBreak}
-            disabled={isLoading}
-          >
-            <MaterialCommunityIcons name="coffee-outline" size={14} color={colors.textPrimary} />
-            <Text style={[styles.breakBtnText, { color: colors.textPrimary }]}>Break</Text>
-          </TouchableOpacity>
+          <View style={styles.headerActionGroup}>
+            <TouchableOpacity
+              style={[
+                styles.breakBtn,
+                { backgroundColor: colors.chipBg },
+                undoDisabled && styles.disabledBtn,
+              ]}
+              onPress={() => onUndoBall?.()}
+              disabled={undoDisabled}
+              accessibilityRole="button"
+              accessibilityLabel="Undo last ball"
+              accessibilityState={{ disabled: undoDisabled }}
+            >
+              <Ionicons
+                name="arrow-undo-outline"
+                size={14}
+                color={undoDisabled ? (colors.textTertiary || colors.textSecondary) : colors.textPrimary}
+              />
+              <Text
+                style={[
+                  styles.breakBtnText,
+                  {
+                    color: undoDisabled
+                      ? (colors.textTertiary || colors.textSecondary)
+                      : colors.textPrimary,
+                  },
+                ]}
+              >
+                Undo
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.breakBtn, { backgroundColor: colors.chipBg }]}
+              onPress={onTakeBreak}
+              disabled={isLoading}
+              accessibilityRole="button"
+              accessibilityLabel="Take break"
+              accessibilityState={{ disabled: Boolean(isLoading) }}
+            >
+              <MaterialCommunityIcons name="coffee-outline" size={14} color={colors.textPrimary} />
+              <Text style={[styles.breakBtnText, { color: colors.textPrimary }]}>Break</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={styles.scoreGrid}>
@@ -246,6 +314,8 @@ const ScoringView = ({
               style={styles.scoreGridItem}
               onPress={() => onAddBall({ runs: val, extra: null, wicket: false })}
               disabled={isLoading}
+              accessibilityRole="button"
+              accessibilityLabel={`Score ${val} ${val === 1 ? 'run' : 'runs'}`}
             />
           ))}
         </View>
@@ -255,6 +325,9 @@ const ScoringView = ({
             style={[styles.specialBtn, { backgroundColor: colors.chipBg }]}
             onPress={() => onExtraPress('wide')}
             disabled={isLoading}
+            accessibilityRole="button"
+            accessibilityLabel="Wide ball"
+            accessibilityState={{ disabled: Boolean(isLoading) }}
           >
             <Text style={[styles.specialBtnText, { color: colors.textPrimary }]}>Wide</Text>
           </TouchableOpacity>
@@ -262,13 +335,19 @@ const ScoringView = ({
             style={[styles.specialBtn, { backgroundColor: colors.chipBg }]}
             onPress={() => onExtraPress('noBall')}
             disabled={isLoading}
+            accessibilityRole="button"
+            accessibilityLabel="No ball"
+            accessibilityState={{ disabled: Boolean(isLoading) }}
           >
             <Text style={[styles.specialBtnText, { color: colors.textPrimary }]}>No Ball</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.specialBtn, { backgroundColor: colors.danger }]}
+            style={[styles.specialBtn, { backgroundColor: badgeDangerBg }]}
             onPress={onWicketPress}
             disabled={isLoading}
+            accessibilityRole="button"
+            accessibilityLabel="Wicket"
+            accessibilityState={{ disabled: Boolean(isLoading) }}
           >
             <Text style={[styles.specialBtnText, { color: '#FFFFFF' }]}>Wicket</Text>
           </TouchableOpacity>
@@ -285,7 +364,7 @@ const ScoringView = ({
             label: 'Striker',
             name: currentMatch?.current?.strikerName || 'Select striker',
             id: currentMatch?.current?.strikerId,
-            icon: <Ionicons name="flash" size={16} color={colors.primary} />,
+            icon: <Ionicons name="flash" size={16} color={linkColor} />,
           },
           {
             role: 'nonStriker',
@@ -307,6 +386,8 @@ const ScoringView = ({
             style={[styles.fieldRow, { borderBottomColor: colors.hairline }]}
             onPress={() => onReplacePlayer({ id: item.id, name: item.name, role: item.role })}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`Select ${item.label}, currently ${item.name}`}
           >
             <View style={styles.fieldLeft}>
               {item.icon}
@@ -314,7 +395,7 @@ const ScoringView = ({
             </View>
             <View style={styles.fieldRight}>
               <Text style={[styles.fieldName, { color: colors.textPrimary }]}>{item.name}</Text>
-              <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+              <Ionicons name="chevron-forward" size={16} color={colors.textTertiary || colors.textSecondary} />
             </View>
           </TouchableOpacity>
         ))}
@@ -474,6 +555,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
+  headerActionGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  offlineStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  offlineText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    flex: 1,
+  },
   sectionTitle: {
     fontSize: 15,
     fontWeight: '700',
@@ -485,6 +584,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     height: 30,
     borderRadius: 8,
+  },
+  disabledBtn: {
+    opacity: 0.45,
   },
   breakBtnText: {
     fontSize: 12.5,
